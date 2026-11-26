@@ -60,21 +60,20 @@ async function main() {
   // Categories and units are maintained in File Maintenance; these are the
   // starting set. is_cylinder drives the exchange fee and full/empty tracking.
   const categories = [
-    { code: "cylinder", name: "Cylinder", is_cylinder: true },
+    { code: "cylinder", name: "LPG", is_cylinder: true },
     { code: "accessory", name: "Accessory", is_cylinder: false },
     { code: "appliance", name: "Appliance", is_cylinder: false },
   ];
   for (const category of categories) {
     await prisma.category.upsert({
       where: { code: category.code },
-      update: {},
+      update: { name: category.name, is_cylinder: category.is_cylinder },
       create: category,
     });
   }
 
   const uoms = [
     { code: "pcs", name: "Piece" },
-    { code: "cylinder", name: "Cylinder" },
     { code: "kg", name: "Kilogram" },
     { code: "liter", name: "Liter" },
     { code: "box", name: "Box" },

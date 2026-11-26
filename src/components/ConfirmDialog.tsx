@@ -9,7 +9,7 @@ type ConfirmDialogProps = {
   confirmLabel?: string;
   cancelLabel?: string;
   tone?: "primary" | "danger";
-  size?: "sm" | "md" | "lg";
+  size?: "sm" | "md" | "lg" | "xl";
   confirmDisabled?: boolean;
   busy?: boolean;
   onClose?: () => void;
@@ -39,7 +39,7 @@ export default function ConfirmDialog({
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={`w-full ${size === "lg" ? "max-w-2xl max-h-[90vh] overflow-y-auto" : size === "md" ? "max-w-lg" : "max-w-sm"} rounded-2xl border border-[#e2e8f0] bg-white p-6 shadow-xl`}
+        className={`w-full ${size === "xl" ? "max-w-4xl max-h-[90vh] overflow-y-auto" : size === "lg" ? "max-w-2xl max-h-[90vh] overflow-y-auto" : size === "md" ? "max-w-lg" : "max-w-sm"} rounded-2xl border border-[#e2e8f0] bg-white p-6 shadow-xl`}
       >
         <div className="flex items-start justify-between gap-3">
           <h2 className="text-lg font-semibold text-slate-900">{title}</h2>

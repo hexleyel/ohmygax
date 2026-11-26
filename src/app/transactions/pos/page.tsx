@@ -28,7 +28,7 @@ type Product = {
 type CartLine = {
   product: Product;
   quantity: number;
-  /** Units on this line taken without trading in an empty cylinder. */
+  /** Empty cylinders returned with this line. */
   withoutCylinderQty: number;
 };
 
@@ -36,13 +36,11 @@ type ProductTile =
   | { kind: "family"; key: "lpg" | "accessory"; variants: Product[] }
   | { kind: "product"; key: number; product: Product };
 
-const CATEGORIES = ["all", "cylinder", "accessory", "appliance"] as const;
 const QUICK_AMOUNTS = [50, 100, 200, 500, 1000];
 
 export default function PosPage() {
   const { user } = useSession();
   const [products, setProducts] = useState<Product[]>([]);
-  const [category, setCategory] = useState<(typeof CATEGORIES)[number]>("all");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [lastFilter, setLastFilter] = useState("");
@@ -61,7 +59,15 @@ export default function PosPage() {
   const [confirmOpen, setConfirmOpen] = useState(false);
   // Checkout requires an open shift, so surface that before a cart is built.
   const [shiftOpen, setShiftOpen] = useState<boolean | null>(null);
-  const [voidTarget, setVoidTarget] = useState<CartLine | null>(null);
+  const [voidTargets, setVoidTargets] = useState<CartLine[]>([]);
+  const [selectedVoidIds, setSelectedVoidIds] = useState<number[]>([]);
+  const [voidPickerOpen, setVoidPickerOpen] = useState(false);
+  const [cylinderReturnOpen, setCylinderReturnOpen] = useState(false);
+  const [cylinderReturnDraft, setCylinderReturnDraft] = useState<Record<number, number>>({});
+  const [voidStep, setVoidStep] = useState<"confirm" | "authorize">("confirm");
+  const [voidPin, setVoidPin] = useState("");
+  const [voidError, setVoidError] = useState("");
+  const [voidBusy, setVoidBusy] = useState(false);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
@@ -73,17 +79,61 @@ export default function PosPage() {
       .catch(() => setShiftOpen(null));
   }, []);
 
+  useEffect(() => {
+    function handleModalEscape(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      if (cylinderReturnOpen) {
+        setCylinderReturnOpen(false);
+        setCylinderReturnDraft({});
+      } else if (voidPickerOpen) {
+        setVoidPickerOpen(false);
+      } else if (voidTargets.length > 0 && !voidBusy) {
+        setVoidTargets([]);
+        setSelectedVoidIds([]);
+        setVoidPin("");
+        setVoidError("");
+        setVoidStep("confirm");
+      }
+    }
+    window.addEventListener("keydown", handleModalEscape);
+    return () => window.removeEventListener("keydown", handleModalEscape);
+  }, [cylinderReturnOpen, voidPickerOpen, voidTargets, voidBusy]);
+
+  function openCylinderReturns() {
+    setCylinderReturnDraft(Object.fromEntries(
+      Object.values(cart).filter((line) => line.product.category === "cylinder")
+        .map((line) => [line.product.product_id, line.withoutCylinderQty]),
+    ));
+    setCylinderReturnOpen(true);
+  }
+
+  function dismissCylinderReturns() {
+    setCylinderReturnOpen(false);
+    setCylinderReturnDraft({});
+  }
+
+  function saveCylinderReturns() {
+    setCart((current) => {
+      const next = { ...current };
+      for (const [productId, quantity] of Object.entries(cylinderReturnDraft)) {
+        const line = next[Number(productId)];
+        if (line) next[Number(productId)] = { ...line, withoutCylinderQty: Math.min(line.quantity, Math.max(0, Math.floor(quantity))) };
+      }
+      return next;
+    });
+    dismissCylinderReturns();
+  }
+
   const filteredProducts = useMemo(() => {
     return products.filter((p) => {
       if (Number(p.base_price) <= 0 || Number(p.selling_price) <= 0) return false;
-      const matchesCategory = category === "all" || p.category === category;
       const matchesSearch =
         !search ||
         p.name.toLowerCase().includes(search.toLowerCase()) ||
         p.sku.toLowerCase().includes(search.toLowerCase());
-      return matchesCategory && matchesSearch;
+      return matchesSearch;
     });
-  }, [products, category, search]);
+  }, [products, search]);
 
   const productTiles = useMemo<ProductTile[]>(() => {
     const lpgVariants = filteredProducts.filter((product) => product.category === "cylinder");
@@ -99,7 +149,7 @@ export default function PosPage() {
 
   // Narrowing the catalogue sends you back to the first page. Done during
   // render rather than in an effect, so there is no second render pass.
-  const filterKey = `${category}|${search}`;
+  const filterKey = search;
   if (filterKey !== lastFilter) {
     setLastFilter(filterKey);
     setPage(1);
@@ -123,12 +173,13 @@ export default function PosPage() {
         cartLines.map((l) => ({
           quantity: l.quantity,
           unitPrice: l.product.selling_price,
-          withoutCylinderQty: l.withoutCylinderQty,
+          returnedCylinderQty: l.withoutCylinderQty,
+          bulkDiscountEligible: l.product.category === "cylinder",
         })),
         {
           vatRate,
           cylinderFee: Number(settings.cylinder_exchange_fee || 0),
-          bulkDiscountThreshold: Number(settings.bulk_discount_threshold || Infinity),
+          bulkDiscountThreshold: Number(settings.bulk_discount_threshold || 5),
           bulkDiscountRate: Number(settings.bulk_discount_rate || 0),
           seniorDiscountRate: Number(settings.senior_discount_rate || 0),
           seniorDiscount,
@@ -219,16 +270,27 @@ export default function PosPage() {
     });
   }
 
-  async function confirmVoid(line: CartLine) {
-    // Remove it either way — a failed audit write shouldn't trap the cashier
-    // with an item they've already decided to void.
+  async function confirmVoid(lines: CartLine[]) {
+    setVoidBusy(true);
+    setVoidError("");
+    const completedIds: number[] = [];
     try {
-      await recordVoidedItem(line.product.product_id, line.quantity);
-    } catch {
-      // Non-fatal: the void still proceeds.
+      for (const line of lines) {
+        await recordVoidedItem(line.product.product_id, line.quantity, user?.role === "admin" ? undefined : voidPin);
+        completedIds.push(line.product.product_id);
+        removeLine(line.product.product_id);
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Failed to authorize void.";
+      setVoidError(message.startsWith("Invalid 6-digit PIN") ? "Invalid Admin PIN." : message);
+      setVoidTargets((current) => current.filter((line) => !completedIds.includes(line.product.product_id)));
+      setVoidBusy(false);
+      return;
     }
-    removeLine(line.product.product_id);
-    setVoidTarget(null);
+    setVoidBusy(false);
+    setVoidPin("");
+    setVoidTargets([]);
+    setSelectedVoidIds([]);
   }
 
   function removeLine(productId: number) {
@@ -250,14 +312,14 @@ export default function PosPage() {
       sku: l.product.sku,
       quantity: l.quantity,
       unitPrice: l.product.selling_price,
-      withoutCylinderQty: l.withoutCylinderQty,
+      returnedCylinderQty: l.withoutCylinderQty,
     }));
     try {
       const data = await checkout({
         items: activeCartLines.map((l) => ({
           product_id: l.product.product_id,
           quantity: l.quantity,
-          without_cylinder_qty: l.withoutCylinderQty,
+          returned_cylinder_qty: l.withoutCylinderQty,
         })),
         payment_method: paymentMethod,
         cash_received: paymentMethod === "cash" ? cashReceived : undefined,
@@ -287,14 +349,9 @@ export default function PosPage() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 p-6 text-slate-900">
-      <div className="mb-6">
-        <p className="text-sm uppercase tracking-[0.3em] text-blue-600">Transactions</p>
-        <h1 className="text-3xl font-semibold uppercase">Point of Sale</h1>
-      </div>
-
-      <div className="grid gap-6 lg:grid-cols-[1fr_380px]">
-        <div>
+    <div className="flex h-[calc(100vh-3.5rem)] flex-col overflow-hidden bg-slate-50 p-6 pt-6 text-slate-900">
+      <div className="grid min-h-0 flex-1 gap-6 lg:grid-cols-[minmax(0,1fr)_420px]">
+        <div className="flex min-h-0 min-w-0 flex-col overflow-hidden">
           {shiftOpen === false ? (
             <div className="mb-6 flex w-full flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5">
               <p className="text-sm text-amber-900">
@@ -309,32 +366,16 @@ export default function PosPage() {
             </div>
           ) : null}
 
-          <div className="mb-4 flex flex-wrap items-center gap-3">
+          <div className="mb-4 flex justify-start">
             <input
-              className="h-12 min-w-[200px] flex-1 rounded-lg border border-[#e2e8f0] bg-[#ffffff] px-4 text-base"
+              className="h-12 w-full max-w-xs rounded-lg border border-[#e2e8f0] bg-[#ffffff] px-4 text-base"
               placeholder="Search products or product code..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
-            <div className="flex gap-2">
-              {CATEGORIES.map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  onClick={() => setCategory(c)}
-                  className={`min-h-12 rounded-lg border px-4 py-3 text-sm font-semibold uppercase transition ${
-                    category === c
-                      ? "border-blue-600 bg-blue-600/15 text-blue-700"
-                      : "border-[#e2e8f0] text-slate-500"
-                  }`}
-                >
-                  {c}
-                </button>
-              ))}
-            </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 xl:grid-cols-3">
             {productTiles.length === 0 ? (
               <div className="col-span-full rounded-xl border border-dashed border-[#e2e8f0] bg-white px-4 py-10 text-center">
                 <p className="text-sm font-medium text-slate-700">No products found.</p>
@@ -352,15 +393,17 @@ export default function PosPage() {
                     disabled={available <= 0}
                     aria-label={`${tile.key === "lpg" ? "LPG" : "Accessories"}, ${tile.variants.length} ${tile.key === "lpg" ? "sizes" : "models"} available, ${available} units in stock`}
                     onClick={() => openVariantPicker(tile.key, tile.variants)}
-                    className={`relative min-h-36 rounded-xl border p-6 text-left transition ${available <= 0 ? "cursor-not-allowed border-red-200 bg-slate-50 opacity-80" : "border-[#e2e8f0] bg-white hover:border-blue-600"}`}
+                    className={`flex min-h-32 flex-col rounded-xl border p-3 text-left transition ${available <= 0 ? "cursor-not-allowed border-red-200 bg-slate-50 opacity-80" : "border-[#e2e8f0] bg-white hover:border-blue-600"}`}
                   >
-                    <span className="absolute left-3 top-3 rounded-full bg-blue-600/15 px-3 py-1 text-xs font-semibold uppercase text-blue-700">
-                      {tile.key === "lpg" ? "Cylinder" : "Accessory"}
+                    <span className="flex w-full items-center justify-between gap-2">
+                      <span className="max-w-[calc(100%-3rem)] min-w-0 truncate whitespace-nowrap rounded-full bg-blue-600/15 px-3 py-1 text-xs font-semibold uppercase text-blue-700">
+                        {tile.key === "lpg" ? "Cylinder" : "Accessory"}
+                      </span>
+                      <span className={`shrink-0 rounded-full px-3 py-1 text-sm font-semibold ${available <= 0 ? "bg-red-100 text-red-700" : "bg-[#f1f5f9] text-slate-500"}`}>
+                        {available}
+                      </span>
                     </span>
-                    <span className={`absolute right-3 top-3 rounded-full px-3 py-1 text-sm font-semibold ${available <= 0 ? "bg-red-100 text-red-700" : "bg-[#f1f5f9] text-slate-500"}`}>
-                      {available}
-                    </span>
-                    <p className="mt-8 text-xl font-semibold">{tile.key === "lpg" ? "LPG" : "Accessories"}</p>
+                    <p className="mt-4 whitespace-nowrap text-lg font-bold leading-tight">{tile.key === "lpg" ? "LPG" : "Accessories"}</p>
                     <p className="mt-2 text-sm text-slate-500">
                       {tile.variants.length} {tile.key === "lpg" ? "sizes" : "models"}
                     </p>
@@ -376,15 +419,17 @@ export default function PosPage() {
                   disabled={product.old_stock_qty <= 0}
                   aria-label={product.old_stock_qty <= 0 ? `${product.name}, out of stock, transfer required` : `${product.name}, ${product.old_stock_qty} old stock available`}
                   onClick={() => addToCart(product)}
-                  className={`relative min-h-36 rounded-xl border p-6 text-left transition ${product.old_stock_qty <= 0 ? "cursor-not-allowed border-red-200 bg-slate-50 opacity-80" : "border-[#e2e8f0] bg-[#ffffff] hover:border-blue-600"}`}
+                  className={`flex min-h-32 flex-col rounded-xl border p-3 text-left transition ${product.old_stock_qty <= 0 ? "cursor-not-allowed border-red-200 bg-slate-50 opacity-80" : "border-[#e2e8f0] bg-[#ffffff] hover:border-blue-600"}`}
                 >
-                  <span className="absolute left-3 top-3 rounded-full bg-blue-600/15 px-3 py-1 text-xs font-semibold uppercase text-blue-700">
-                    {product.category}
+                  <span className="flex w-full items-center justify-between gap-2">
+                    <span className="min-w-0 truncate whitespace-nowrap rounded-full bg-blue-600/15 px-3 py-1 text-xs font-semibold uppercase text-blue-700">
+                      {product.category}
+                    </span>
+                    <span className={`shrink-0 rounded-full px-3 py-1 text-sm font-semibold ${product.old_stock_qty <= 0 ? "bg-red-100 text-red-700" : "bg-[#f1f5f9] text-slate-500"}`}>
+                      {Math.max(0, Number(product.old_stock_qty) || 0)}
+                    </span>
                   </span>
-                  <span className={`absolute right-3 top-3 rounded-full px-3 py-1 text-sm font-semibold ${product.old_stock_qty <= 0 ? "bg-red-100 text-red-700" : "bg-[#f1f5f9] text-slate-500"}`}>
-                    {Math.max(0, Number(product.old_stock_qty) || 0)}
-                  </span>
-                  <p className="mt-8 text-lg font-semibold">{product.name}</p>
+                  <p className="mt-5 break-words text-lg font-semibold leading-tight">{product.name}</p>
                   <p className="mt-2 text-xl font-semibold tabular-nums text-slate-900">
                     {peso(product.selling_price)}
                   </p>
@@ -413,118 +458,67 @@ export default function PosPage() {
               }
             />
           )}
+          <section className="mt-6 flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[#e2e8f0] bg-white p-5" aria-label="Cart and order summary">
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="text-base font-semibold uppercase tracking-wide text-slate-600">Order ({itemCount} items)</h2>
+              <span className="text-sm text-slate-500">{cartLines.length} products</span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[600px] border-collapse text-left">
+                <thead className="block bg-white"><tr className="grid grid-cols-[minmax(0,1fr)_180px_150px] border-b border-slate-200 text-xs font-bold uppercase tracking-wide text-slate-500">
+                  <th scope="col" className="px-3 py-3">Products&apos; name</th>
+                  <th scope="col" className="px-3 py-3 text-center">QTY</th>
+                  <th scope="col" className="px-3 py-3 text-right">Amount</th>
+                </tr></thead>
+                <tbody className="block min-h-0 max-h-[240px] flex-1 overflow-y-auto">
+                  {cartLines.length === 0 ? (
+                    <tr className="grid grid-cols-[minmax(0,1fr)_180px_150px]"><td colSpan={3} className="px-3 py-8 text-center text-sm text-slate-500">Tap a product to add it to the order.</td></tr>
+                  ) : cartLines.map((line) => (
+                    <tr key={line.product.product_id} className="grid grid-cols-[minmax(0,1fr)_180px_150px] border-b border-slate-100">
+                      <td className="px-3 py-3">
+                        <p className="font-semibold text-slate-800">{line.product.name}</p>
+                        {line.product.category === "cylinder" && line.withoutCylinderQty > 0 ? <p className="mt-1 text-xs text-slate-500">Cylinders returned: {line.withoutCylinderQty}</p> : null}
+                      </td>
+                      <td className="px-3 py-3">
+                        <div role="group" aria-label={`Quantity of ${line.product.name}`} className="flex items-center justify-center gap-2">
+                          <button type="button" aria-label={`Decrease ${line.product.name} quantity`} disabled={line.quantity <= 1} onClick={() => updateQuantity(line.product.product_id, line.quantity - 1)} className="h-11 w-11 touch-manipulation rounded-md border border-slate-200 text-xl font-bold disabled:opacity-40">−</button>
+                          <input type="number" inputMode="numeric" min={1} max={line.product.old_stock_qty} aria-label={`${line.product.name} quantity`} value={line.quantity} onChange={(event) => { if (event.target.value !== "") updateQuantity(line.product.product_id, Number(event.target.value)); }} className="h-9 w-14 rounded-md border border-slate-200 text-center text-sm font-semibold tabular-nums" />
+                          <button type="button" aria-label={`Increase ${line.product.name} quantity`} disabled={line.quantity >= line.product.old_stock_qty} onClick={() => updateQuantity(line.product.product_id, line.quantity + 1)} className="h-11 w-11 touch-manipulation rounded-md border border-slate-200 text-xl font-bold disabled:opacity-40">+</button>
+                        </div>
+                      </td>
+                      <td className="px-3 py-3 text-right font-semibold tabular-nums text-slate-900">{peso(line.quantity * Number(line.product.selling_price))}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="sticky bottom-0 ml-auto mt-auto w-full max-w-sm space-y-1 border-t border-slate-200 bg-white pt-3 text-sm">
+              <div className="flex justify-between text-slate-500"><span>Subtotal</span><span>{peso(totals.subtotal)}</span></div>
+              {totals.bulkDiscountAmount > 0 ? <div className="flex justify-between text-slate-500"><span>Bulk Discount</span><span>-{peso(totals.bulkDiscountAmount)}</span></div> : null}
+              {totals.seniorDiscountAmount > 0 ? <div className="flex justify-between text-slate-500"><span>Senior Citizen Discount</span><span>-{peso(totals.seniorDiscountAmount)}</span></div> : null}
+              {totals.cylinderFee > 0 ? <div className="flex justify-between text-slate-500"><span>Cylinder Deposit Fee</span><span>{peso(totals.cylinderFee)}</span></div> : null}
+              <div className="flex justify-between text-slate-500"><span>VAT ({vatRate}%)</span><span>{peso(totals.vatAmount)}</span></div>
+              <div className="flex justify-between pt-1 text-lg font-bold text-slate-900"><span>Total Due</span><span>{peso(totals.total)}</span></div>
+            </div>
+          </section>
         </div>
 
-        <div className="rounded-2xl border border-[#e2e8f0] bg-[#ffffff] p-5">
-          <p className="mb-4 text-base font-semibold uppercase tracking-wide text-slate-600">
-            Order ({itemCount} items)
-          </p>
-
-          {cartLines.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-12 text-center text-slate-500">
-              <p className="text-3xl">🛒</p>
-              <p className="mt-2 text-sm">Tap a product to add</p>
-            </div>
-          ) : (
-            <div className="mb-4 space-y-3">
-              {cartLines.map((line) => (
-                <div
-                  key={line.product.product_id}
-                  className="rounded-lg border border-[#e2e8f0] p-4"
-                >
-                  <div className="flex items-start justify-between">
-                    <div>
-                      <p className="text-base font-semibold">{line.product.name}</p>
-                      <p className="mt-1 text-xs text-neutral-600">
-                        {line.quantity} x {peso(line.product.selling_price)}
-                        {line.product.category === "cylinder" && line.withoutCylinderQty > 0
-                          ? ` (${line.withoutCylinderQty} w/o cylinder)`
-                          : ""}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => line.quantity > 0 ? setVoidTarget(line) : removeLine(line.product.product_id)}
-                      aria-label={`Remove ${line.product.name}`}
-                      className="flex h-12 w-12 items-center justify-center rounded-lg text-xl text-slate-500 hover:bg-red-50 hover:text-red-600"
-                    >
-                      ✕
-                    </button>
-                  </div>
-                  <div className="mt-2 flex items-center justify-between">
-                    <input
-                      type="number"
-                      min={1}
-                      max={line.product.old_stock_qty}
-                      step={1}
-                      placeholder="Qty"
-                      value={line.quantity || ""}
-                      onChange={(e) =>
-                        updateQuantity(line.product.product_id, Number(e.target.value))
-                      }
-                      className="no-spinner h-12 w-20 rounded-md border border-[#e2e8f0] bg-[#f1f5f9] px-3 text-right tabular-nums text-base"
-                    />
-                    {line.product.category === "cylinder" ? (
-                      <label className="flex min-h-12 items-center gap-2 text-sm text-slate-500">
-                        <span>Without cylinder</span>
-                        <input
-                          type="number"
-                          min={0}
-                          step={1}
-                          max={line.quantity}
-                          value={line.withoutCylinderQty || ""}
-                          onChange={(e) =>
-                            setWithoutCylinderQty(
-                              line.product.product_id,
-                              Number(e.target.value),
-                            )
-                          }
-                          className="no-spinner h-12 w-16 rounded-md border border-[#e2e8f0] bg-[#f1f5f9] px-2 text-right tabular-nums text-base"
-                        />
-                        <span className="text-slate-400">of {line.quantity}</span>
-                      </label>
-                    ) : null}
-                  </div>
-                </div>
+        <div className="flex h-full min-h-0 w-full flex-col overflow-hidden rounded-2xl border border-[#e2e8f0] bg-[#ffffff] p-5 lg:sticky lg:top-6">
+          {paymentMethod === "cash" ? (
+            <div className="mb-4 grid grid-cols-6 gap-2">
+              {QUICK_AMOUNTS.map((preset, index) => (
+                <button key={preset} type="button"
+                  onClick={() => setCashInput((current) => ((Number(current) || 0) + preset).toFixed(2))}
+                  className={`${index < 3 ? "col-span-2" : "col-span-3"} min-h-14 min-w-0 touch-manipulation rounded-xl border border-blue-200 bg-blue-50 px-3 py-3 text-base font-bold text-blue-700 hover:bg-blue-100`}>
+                  ₱{preset.toLocaleString("en-PH")}
+                </button>
               ))}
             </div>
-          )}
+          ) : null}
 
-          <label className="mb-4 flex cursor-pointer items-center gap-3 text-sm text-slate-700">
-            <input
-              type="checkbox"
-              className="h-5 w-5 accent-blue-600"
-              checked={seniorDiscount}
-              onChange={(e) => setSeniorDiscount(e.target.checked)}
-            />
-            <span>Senior Discount (20%)</span>
-          </label>
-
-          <div className="mb-4 space-y-1 border-t border-[#e2e8f0] pt-3 text-sm">
-            <div className="flex justify-between text-slate-500">
-              <span>Subtotal</span>
-              <span>{peso(totals.subtotal)}</span>
-            </div>
-            {totals.discountAmount > 0 ? (
-              <div className="flex justify-between text-slate-500">
-                <span>Discount</span>
-                <span>-{peso(totals.discountAmount)}</span>
-              </div>
-            ) : null}
-            {totals.cylinderFee > 0 ? (
-              <div className="flex justify-between text-slate-500">
-                <span>Cylinder Fee</span>
-                <span>{peso(totals.cylinderFee)}</span>
-              </div>
-            ) : null}
-            <div className="flex justify-between text-slate-500">
-              <span>VAT Incl. ({vatRate}%)</span>
-              <span>{peso(totals.vatAmount)}</span>
-            </div>
-            <div className="flex justify-between text-lg font-semibold text-slate-900">
-              <span>Total Amount Due</span>
-              <span>{peso(totals.total)}</span>
-            </div>
+          <div className="mb-3 grid grid-cols-2 gap-2">
+            <button type="button" disabled={!cartLines.some((line) => line.product.category === "cylinder")} onClick={openCylinderReturns} className="min-h-11 rounded-lg border border-[#e2e8f0] bg-white font-bold text-slate-700 disabled:opacity-50">Cylinder Return</button>
+            <button type="button" disabled={cartLines.length === 0} onClick={() => { setSelectedVoidIds([]); setVoidPickerOpen(true); }} className="min-h-11 rounded-lg border border-red-200 bg-white font-bold text-red-700 disabled:opacity-50">Void</button>
           </div>
 
           <div className="mb-4 flex gap-2">
@@ -533,7 +527,7 @@ export default function PosPage() {
               onClick={() => setPaymentMethod("cash")}
               className={`min-h-12 flex-1 rounded-lg border px-4 py-3 text-base font-bold ${
                 paymentMethod === "cash"
-                  ? "border-blue-600 bg-blue-600/15 text-blue-700"
+                  ? "border-blue-600 bg-blue-600/15 text-gray-900"
                   : "border-[#e2e8f0] text-slate-500"
               }`}
             >
@@ -589,20 +583,13 @@ export default function PosPage() {
             </div>
           ) : null}
 
+          <label className="mb-3 flex cursor-pointer items-center gap-3 text-sm text-slate-700">
+            <input type="checkbox" className="h-5 w-5 accent-blue-600" checked={seniorDiscount} onChange={(e) => setSeniorDiscount(e.target.checked)} />
+            <span>Senior Discount (20%)</span>
+          </label>
+
           {paymentMethod === "cash" ? (
             <div className="mb-4">
-              <div className="mb-2 grid grid-cols-5 gap-1.5">
-                {QUICK_AMOUNTS.map((amount) => (
-                  <button
-                    key={amount}
-                    type="button"
-                    onClick={() => setCashInput((current) => ((Number(current) || 0) + amount).toFixed(2))}
-                    className="min-h-12 min-w-0 rounded-lg border border-[#e2e8f0] px-1 text-xs font-semibold text-slate-700"
-                  >
-                    ₱{amount.toLocaleString("en-PH")}
-                  </button>
-                ))}
-              </div>
               <div className="relative">
                 <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm font-semibold text-slate-500">
                   ₱
@@ -660,7 +647,7 @@ export default function PosPage() {
                     ? "Check the GCash mobile number"
                     : gcashIncomplete
                       ? "Enter GCash details"
-                      : "Complete Sale"}
+                      : "Pay"}
           </button>
         </div>
       </div>
@@ -701,24 +688,128 @@ export default function PosPage() {
         </div>
       ) : null}
 
+      {voidPickerOpen ? (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/50 p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) setVoidPickerOpen(false); }}>
+          <section role="dialog" aria-modal="true" aria-labelledby="void-picker-title" className="w-full max-w-lg rounded-2xl bg-white p-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <h2 id="void-picker-title" className="text-lg font-bold text-slate-900">Select an item to void</h2>
+              <button type="button" aria-label="Close void item selection" onClick={() => setVoidPickerOpen(false)} className="-mr-2 -mt-2 flex h-11 w-11 items-center justify-center rounded-lg text-3xl leading-none text-slate-500 hover:bg-slate-100">×</button>
+            </div>
+            <p className="mt-1 text-sm text-slate-500">Select one or more cart items to remove from this order.</p>
+            <label className="mt-4 flex min-h-11 items-center gap-3 rounded-lg bg-slate-50 px-3 text-sm font-semibold text-slate-700">
+              <input type="checkbox" checked={cartLines.length > 0 && selectedVoidIds.length === cartLines.length} onChange={(event) => setSelectedVoidIds(event.target.checked ? cartLines.map((line) => line.product.product_id) : [])} className="h-5 w-5 accent-red-600" />
+              Select All
+            </label>
+            <div className="mt-4 max-h-[55vh] space-y-2 overflow-y-auto">
+              {cartLines.map((line) => (
+                <label key={line.product.product_id} className="flex min-h-14 cursor-pointer items-center justify-between gap-3 rounded-lg border border-slate-200 px-4 hover:border-red-300 hover:bg-red-50">
+                  <span className="flex min-w-0 items-center gap-3">
+                    <input type="checkbox" checked={selectedVoidIds.includes(line.product.product_id)} onChange={(event) => setSelectedVoidIds((current) => event.target.checked ? [...current, line.product.product_id] : current.filter((id) => id !== line.product.product_id))} className="h-5 w-5 shrink-0 accent-red-600" />
+                    <span className="truncate font-semibold text-slate-800">{line.product.name}</span>
+                  </span>
+                  <span className="shrink-0 text-sm tabular-nums text-slate-500">Qty {line.quantity} · {peso(line.quantity * Number(line.product.selling_price))}</span>
+                </label>
+              ))}
+            </div>
+            <div className="mt-4 flex gap-3">
+              <button type="button" onClick={() => setVoidPickerOpen(false)} className="min-h-11 flex-1 rounded-lg border border-slate-200 font-semibold text-slate-700">Cancel</button>
+              <button type="button" disabled={selectedVoidIds.length === 0} onClick={() => {
+                const selectedLines = cartLines.filter((line) => selectedVoidIds.includes(line.product.product_id));
+                if (selectedLines.length) {
+                  setVoidError(""); setVoidPin(""); setVoidStep("confirm"); setVoidTargets(selectedLines); setVoidPickerOpen(false);
+                }
+              }} className="min-h-11 flex-1 rounded-lg bg-red-600 font-bold text-white disabled:opacity-50">Void Selected ({selectedVoidIds.length})</button>
+            </div>
+          </section>
+        </div>
+      ) : null}
+
+      {cylinderReturnOpen ? (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/50 p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) dismissCylinderReturns(); }}>
+          <section role="dialog" aria-modal="true" aria-labelledby="cylinder-return-title" className="w-full max-w-xl rounded-2xl bg-white p-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <h2 id="cylinder-return-title" className="text-lg font-bold text-slate-900">Cylinder Returns</h2>
+              <button type="button" aria-label="Close cylinder returns" onClick={dismissCylinderReturns} className="-mr-2 -mt-2 flex h-11 w-11 items-center justify-center rounded-lg text-3xl leading-none text-slate-500 hover:bg-slate-100">×</button>
+            </div>
+            <p className="mt-1 text-sm text-slate-500">Enter returned empty cylinders for each purchased line. Returns are limited to the quantity sold.</p>
+            <div className="mt-4 max-h-[55vh] space-y-3 overflow-y-auto">
+              {cartLines.filter((line) => line.product.category === "cylinder").map((line) => (
+                <div key={line.product.product_id} className="rounded-lg border border-slate-200 p-3">
+                  <div className="mb-2 flex items-center justify-between gap-3">
+                    <span className="font-semibold text-slate-800">{line.product.name}</span>
+                    <span className="text-xs text-slate-500">Purchased: {line.quantity}</span>
+                  </div>
+                  <div role="group" aria-label={`Returned cylinders for ${line.product.name}`} className="flex items-center gap-2">
+                    <span className="text-sm text-slate-600">Returned</span>
+                    <button type="button" aria-label={`Decrease returned cylinders for ${line.product.name}`} disabled={(cylinderReturnDraft[line.product.product_id] ?? 0) <= 0} onClick={() => setCylinderReturnDraft((current) => ({ ...current, [line.product.product_id]: Math.max(0, (current[line.product.product_id] ?? 0) - 1) }))} className="h-11 w-11 rounded-lg border border-slate-200 text-xl font-bold disabled:opacity-40">−</button>
+                    <input type="number" inputMode="numeric" min={0} max={line.quantity} step={1} aria-label={`Returned cylinders for ${line.product.name}`} value={cylinderReturnDraft[line.product.product_id] ?? 0} onChange={(event) => {
+                      const next = event.target.value === "" ? 0 : Number(event.target.value);
+                      setCylinderReturnDraft((current) => ({ ...current, [line.product.product_id]: Number.isFinite(next) ? Math.min(line.quantity, Math.max(0, Math.floor(next))) : 0 }));
+                    }} className="h-11 w-24 rounded-lg border border-slate-200 text-center text-lg font-semibold tabular-nums focus:border-blue-500 focus:outline-none" />
+                    <button type="button" aria-label={`Increase returned cylinders for ${line.product.name}`} disabled={(cylinderReturnDraft[line.product.product_id] ?? 0) >= line.quantity} onClick={() => setCylinderReturnDraft((current) => ({ ...current, [line.product.product_id]: Math.min(line.quantity, (current[line.product.product_id] ?? 0) + 1) }))} className="h-11 w-11 rounded-lg border border-slate-200 text-xl font-bold disabled:opacity-40">+</button>
+                    <span className="text-sm text-slate-500">of {line.quantity}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="mt-4 flex gap-3">
+              <button type="button" onClick={dismissCylinderReturns} className="min-h-11 flex-1 rounded-lg border border-slate-200 font-semibold text-slate-700">Cancel</button>
+              <button type="button" onClick={saveCylinderReturns} className="min-h-11 flex-1 rounded-lg bg-blue-600 font-semibold text-white">Done</button>
+            </div>
+          </section>
+        </div>
+      ) : null}
+
       <ConfirmDialog
-        open={voidTarget !== null}
-        title="Void this item?"
+        open={voidTargets.length > 0}
+        title={voidStep === "confirm" ? "Void selected items?" : "Supervisor Authorization Required"}
         message={
-          voidTarget ? (
-            <span>
-              Remove <strong className="text-slate-900">{voidTarget.product.name}</strong>{" "}
-              ({voidTarget.quantity} ×) from the cart?
-            </span>
+          voidTargets.length > 0 ? (
+            <div>
+              {voidStep === "confirm" ? (
+                <>
+                  <p>Remove these {voidTargets.length} selected {voidTargets.length === 1 ? "item" : "items"} from the cart?</p>
+                  <ul className="mt-3 max-h-40 space-y-1 overflow-y-auto rounded-lg bg-slate-50 p-3 text-slate-700">
+                    {voidTargets.map((line) => <li key={line.product.product_id} className="flex justify-between gap-3"><span>{line.product.name}</span><span className="shrink-0">Qty {line.quantity}</span></li>)}
+                  </ul>
+                </>
+              ) : (
+                <>
+                  <p>Enter the administrator&apos;s 6-digit PIN to authorize voiding {voidTargets.length} selected {voidTargets.length === 1 ? "item" : "items"}.</p>
+                  <input
+                    autoFocus
+                    type="password"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    maxLength={6}
+                    autoComplete="one-time-code"
+                    aria-label="Administrator 6-digit PIN"
+                    value={voidPin}
+                    onChange={(event) => { setVoidPin(event.target.value.replace(/\D/g, "").slice(0, 6)); setVoidError(""); }}
+                    onKeyDown={(event) => { if (event.key === "Enter" && voidPin.length === 6 && !voidBusy && voidTargets.length) void confirmVoid(voidTargets); }}
+                    className="mt-4 h-12 w-full rounded-lg border border-[#e2e8f0] px-4 text-center text-xl tracking-[0.5em]"
+                  />
+                  {voidError ? <p role="alert" className="mt-2 text-sm text-red-600">{voidError}</p> : null}
+                </>
+              )}
+            </div>
           ) : null
         }
-        confirmLabel="Yes, void item"
-        cancelLabel="Keep item"
+        confirmLabel={voidStep === "confirm" ? `Void Selected (${voidTargets.length})` : `Confirm Void (${voidTargets.length})`}
+        cancelLabel={voidStep === "confirm" ? "Keep item" : "Cancel"}
         tone="danger"
+        confirmDisabled={voidStep === "authorize" && voidPin.length !== 6}
+        busy={voidBusy}
+        onClose={() => { setVoidTargets([]); setSelectedVoidIds([]); setVoidPin(""); setVoidError(""); setVoidStep("confirm"); }}
         onConfirm={() => {
-          if (voidTarget) confirmVoid(voidTarget);
+          if (!voidTargets.length) return;
+          if (voidStep === "confirm" && user?.role !== "admin") {
+            setVoidStep("authorize");
+            return;
+          }
+          confirmVoid(voidTargets);
         }}
-        onCancel={() => setVoidTarget(null)}
+        onCancel={() => { setVoidTargets([]); setSelectedVoidIds([]); setVoidPin(""); setVoidError(""); setVoidStep("confirm"); }}
       />
 
       <ConfirmDialog
@@ -734,15 +825,18 @@ export default function PosPage() {
               <span>Subtotal</span>
               <span className="tabular-nums">{peso(totals.subtotal)}</span>
             </div>
-            {totals.discountAmount > 0 ? (
+            {totals.bulkDiscountAmount > 0 ? (
               <div className="flex justify-between">
-                <span>Discount</span>
-                <span className="tabular-nums">-{peso(totals.discountAmount)}</span>
+                <span>Bulk Discount</span>
+                <span className="tabular-nums">-{peso(totals.bulkDiscountAmount)}</span>
               </div>
+            ) : null}
+            {totals.seniorDiscountAmount > 0 ? (
+              <div className="flex justify-between"><span>Senior Citizen Discount</span><span className="tabular-nums">-{peso(totals.seniorDiscountAmount)}</span></div>
             ) : null}
             {totals.cylinderFee > 0 ? (
               <div className="flex justify-between">
-                <span>Cylinder fee</span>
+                <span>Cylinder Deposit Fee</span>
                 <span className="tabular-nums">{peso(totals.cylinderFee)}</span>
               </div>
             ) : null}
@@ -784,7 +878,7 @@ export default function PosPage() {
             </p>
           </div>
         }
-        confirmLabel="Yes, complete sale"
+        confirmLabel="Confirm Payment"
         cancelLabel="Go back"
         busy={submitting}
         onConfirm={handleCheckout}
@@ -851,37 +945,20 @@ export default function PosPage() {
               <Rule thin />
 
               {receipt.lines?.map((line: any) => (
-                <div key={line.sku} className="mb-1">
-                  <div className="flex justify-between gap-2">
-                    <span className="min-w-0 flex-1 truncate">{line.name}</span>
-                    <span className="tabular-nums">
-                      {amount(line.quantity * Number(line.unitPrice))}
-                    </span>
-                  </div>
-                  <div className="text-[10px] text-neutral-600">
-                    {line.quantity} x {amount(line.unitPrice)}
-                    {line.withoutCylinderQty > 0
-                      ? `  (${line.withoutCylinderQty} w/o cylinder)`
-                      : ""}
-                  </div>
+                <div key={line.sku} className="mb-1 grid grid-cols-[minmax(0,1fr)_auto_auto] items-baseline gap-x-1 whitespace-nowrap">
+                  <span className="min-w-0 truncate">{line.name}</span>
+                  <span className="text-[10px] text-neutral-600">{line.quantity} x {amount(line.unitPrice)}</span>
+                  <span className="tabular-nums">{amount(line.quantity * Number(line.unitPrice))}</span>
                 </div>
               ))}
 
               <Rule />
 
+              {receipt.totals.returnedCylinderQty > 0 ? <ReceiptRow label="Empty Cylinders Returned" value={String(receipt.totals.returnedCylinderQty)} /> : null}
               <ReceiptRow label="Subtotal" value={amount(receipt.totals.subtotal)} />
-              {receipt.totals.discountAmount > 0 ? (
-                <ReceiptRow
-                  label="Discount"
-                  value={`-${amount(receipt.totals.discountAmount)}`}
-                />
-              ) : null}
-              {receipt.totals.cylinderFee > 0 ? (
-                <ReceiptRow
-                  label="Cylinder Fee"
-                  value={amount(receipt.totals.cylinderFee)}
-                />
-              ) : null}
+              {receipt.totals.bulkDiscountAmount > 0 ? <ReceiptRow label="Bulk Discount" value={`-${amount(receipt.totals.bulkDiscountAmount)}`} /> : null}
+              {receipt.totals.seniorDiscountAmount > 0 ? <ReceiptRow label="Senior Citizen Discount" value={`-${amount(receipt.totals.seniorDiscountAmount)}`} /> : null}
+              {receipt.totals.cylinderFee > 0 ? <ReceiptRow label="Cylinder Deposit Fee" value={amount(receipt.totals.cylinderFee)} /> : null}
               <ReceiptRow label={`VAT Breakdown (${receipt.vatRate ?? vatRate}%)`} value={amount(receipt.totals.vatAmount)} />
 
               <Rule />

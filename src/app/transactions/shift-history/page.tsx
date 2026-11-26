@@ -25,37 +25,29 @@ function fmt(n: number) {
 }
 
 function fmtDate(iso: string) {
-  return new Date(iso).toLocaleString("en-PH", {
-    year: "numeric", month: "short", day: "numeric",
-    hour: "2-digit", minute: "2-digit",
+  return new Date(iso).toLocaleString("en-US", {
+    year: "2-digit", month: "numeric", day: "numeric",
+    hour: "numeric", minute: "2-digit", hour12: true,
   });
-}
-
-function duration(opened: string, closed: string | null) {
-  if (!closed) return "—";
-  const ms = new Date(closed).getTime() - new Date(opened).getTime();
-  const h = Math.floor(ms / 3600000);
-  const m = Math.floor((ms % 3600000) / 60000);
-  return `${h}h ${m}m`;
 }
 
 function VariancePill({ value }: { value: number | null }) {
   if (value === null)
-    return <span className="text-slate-400 text-xs italic">Shift open</span>;
+    return <span className="text-slate-400">Shift open</span>;
   if (Math.abs(value) < 0.01)
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700">
+      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-700">
         ✓ Balanced
       </span>
     );
   if (value < 0)
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-700">
+      <span className="inline-flex items-center gap-1 rounded-full bg-red-100 px-2 py-0.5 font-semibold text-red-700">
         ▼ {fmt(Math.abs(value))} SHORT
       </span>
     );
   return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-700">
+    <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 font-semibold text-amber-700">
       ▲ {fmt(value)} OVER
     </span>
   );
@@ -189,18 +181,17 @@ function ShiftHistoryView() {
       ) : (
         <div className="overflow-x-auto rounded-2xl border border-[#e2e8f0] bg-white">
           <table className="min-w-full text-left text-sm">
-            <thead className="bg-[#f1f5f9] text-xs uppercase tracking-wide text-slate-500">
+            <thead className="bg-[#f1f5f9] uppercase tracking-wide text-slate-500">
               <tr>
                 <th className="px-4 py-3">Cashier</th>
                 <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3">Opened At</th>
-                <th className="px-4 py-3">Closed At</th>
-                <th className="px-4 py-3">Duration</th>
+                <th className="px-4 py-3">Open</th>
+                <th className="px-4 py-3">Close</th>
                 <th className="px-4 py-3 text-right">Beginning</th>
                 <th className="px-4 py-3 text-right">Cash Sales</th>
                 <th className="px-4 py-3 text-right">GCash Sales</th>
                 <th className="px-4 py-3 text-right">Expected Cash</th>
-                <th className="px-4 py-3 text-right">Actual Counted</th>
+                <th className="px-4 py-3 text-right">Actual Cash Counted</th>
                 <th className="px-4 py-3 text-center">Variance</th>
               </tr>
             </thead>
@@ -214,12 +205,11 @@ function ShiftHistoryView() {
                       onClick={() => setExpanded(isExpanded ? null : r.session_id)}
                       className={`cursor-pointer border-t border-[#e2e8f0] transition hover:bg-slate-50 ${isShort ? "bg-red-50/60" : ""}`}
                     >
-                      <td className="px-4 py-3 font-medium">
-                        <div>{r.user.full_name}</div>
-                        <div className="text-xs text-slate-400">@{r.user.username}</div>
+                      <td className="px-4 py-3">
+                        {r.user.full_name}
                       </td>
                       <td className="px-4 py-3">
-                        <span className={`rounded-full px-2 py-0.5 text-xs font-semibold uppercase ${
+                        <span className={`rounded-full px-2 py-0.5 font-semibold uppercase ${
                           r.status === "open"
                             ? "bg-emerald-100 text-emerald-700"
                             : "bg-slate-100 text-slate-500"
@@ -231,12 +221,11 @@ function ShiftHistoryView() {
                       <td className="px-4 py-3 text-slate-600">
                         {r.closed_at ? fmtDate(r.closed_at) : <span className="text-slate-400">—</span>}
                       </td>
-                      <td className="px-4 py-3 text-slate-500">{duration(r.opened_at, r.closed_at)}</td>
-                      <td className="px-4 py-3 text-right font-mono">{fmt(Number(r.beginning_balance))}</td>
-                      <td className="px-4 py-3 text-right font-mono text-slate-700">{fmt(r.cash_sales)}</td>
-                      <td className="px-4 py-3 text-right font-mono text-slate-700">{fmt(r.gcash_sales)}</td>
-                      <td className="px-4 py-3 text-right font-mono font-semibold text-blue-600">{fmt(r.expected_cash)}</td>
-                      <td className="px-4 py-3 text-right font-mono">
+                      <td className="px-4 py-3 text-right tabular-nums">{fmt(Number(r.beginning_balance))}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-slate-700">{fmt(r.cash_sales)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-slate-700">{fmt(r.gcash_sales)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums font-semibold text-blue-600">{fmt(r.expected_cash)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums">
                         {r.actual_cash_counted !== null ? fmt(Number(r.actual_cash_counted)) : <span className="text-slate-400">—</span>}
                       </td>
                       <td className="px-4 py-3 text-center">
@@ -245,7 +234,7 @@ function ShiftHistoryView() {
                     </tr>
                     {isExpanded && (
                       <tr className="border-t border-[#e2e8f0] bg-slate-50/80">
-                        <td colSpan={11} className="px-6 py-4">
+                        <td colSpan={10} className="px-6 py-4">
                           <div className="grid grid-cols-2 gap-4 text-sm sm:grid-cols-4">
                             <Detail label="Session ID" value={`#${r.session_id}`} />
                             <Detail label="Total Sales" value={fmt(r.total_sales)} />
@@ -271,7 +260,7 @@ function ShiftHistoryView() {
         </div>
       )}
 
-      <p className="mt-4 text-xs text-slate-400">
+      <p className="mt-4 text-sm text-slate-400">
         {records.length} record{records.length !== 1 ? "s" : ""} · Click a row to expand details ·
         Expected Cash = Beginning Balance + Cash Sales (GCash excluded from drawer)
       </p>
@@ -287,8 +276,8 @@ function Detail({ label, value, highlight }: { label: string; value: string; hig
     "text-slate-700";
   return (
     <div>
-      <p className="text-xs text-slate-400">{label}</p>
-      <p className={`mt-0.5 font-mono text-sm ${color}`}>{value}</p>
+      <p className="text-sm text-slate-400">{label}</p>
+      <p className={`mt-0.5 text-sm ${color}`}>{value}</p>
     </div>
   );
 }

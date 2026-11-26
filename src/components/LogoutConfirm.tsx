@@ -8,7 +8,7 @@ import { getCashSessionStatus } from "@/utils/api-services/cashSessionService";
 
 /** Single logout confirmation shared by the topbar and sidebar buttons. */
 export default function LogoutConfirm() {
-  const { logoutPending, logout, cancelLogout, user } = useSession();
+  const { logoutPending, logout, cancelLogout } = useSession();
   const router = useRouter();
   const [checkingShift, setCheckingShift] = useState(false);
   const [shiftAlertOpen, setShiftAlertOpen] = useState(false);
@@ -36,19 +36,10 @@ export default function LogoutConfirm() {
     <>
     <ConfirmDialog
       open={logoutPending}
-      title="Log out?"
-      message={
-        user ? (
-          <span>
-            You are signed in as{" "}
-            <strong className="text-slate-900">{user.full_name}</strong>. Any
-            unsaved work on this screen will be lost.
-            {checkError ? <span className="mt-2 block text-red-600">{checkError}</span> : null}
-          </span>
-        ) : null
-      }
-      confirmLabel="Yes, log out"
-      cancelLabel="Stay signed in"
+      title="Are you sure you want to log out?"
+      message={checkError ? <span className="text-red-600">{checkError}</span> : null}
+      confirmLabel="Log Out"
+      cancelLabel="Cancel"
       tone="danger"
       busy={checkingShift}
       onConfirm={confirmLogout}

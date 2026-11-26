@@ -173,7 +173,7 @@ function UnitsPageView() {
           <button
             type="button"
             onClick={() => void openArchive()}
-            className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition hover:border-blue-500 hover:text-blue-700"
+            className="rounded-lg border border-[#e2e8f0] px-4 py-2 text-sm text-slate-600 transition hover:border-blue-600 hover:text-blue-700"
           >
             View Archive
           </button>
@@ -279,7 +279,7 @@ function UnitsPageView() {
             ) : (
               uoms.map((uom) => (
                 <tr key={uom.uom_id} className="border-t border-[#e2e8f0]">
-                  <td className="px-4 py-3 font-mono text-slate-900">{uom.code.toUpperCase()}</td>
+                  <td className="px-4 py-3 text-slate-900">{uom.code.toUpperCase()}</td>
                   <td className="px-4 py-3">{uom.name}</td>
                   <td className="px-4 py-3 tabular-nums">{uom.product_count}</td>
                   <td className="px-4 py-3">
@@ -287,7 +287,7 @@ function UnitsPageView() {
                       <button
                         type="button"
                         onClick={() => startEdit(uom)}
-                        className="rounded-md border border-[#e2e8f0] px-2 py-1 text-xs text-slate-600 hover:border-blue-600 hover:text-blue-700"
+                        className="rounded-md border border-[#e2e8f0] px-2 py-1 text-sm text-slate-600 hover:border-blue-600 hover:text-blue-700"
                       >
                         Edit
                       </button>
@@ -299,7 +299,7 @@ function UnitsPageView() {
                             : undefined
                         }
                         onClick={() => { setSuccess(""); setError(""); setArchiveTarget(uom); }}
-                        className="rounded-md border border-rose-200 px-2 py-1 text-xs text-rose-600 transition hover:bg-rose-50 disabled:opacity-40"
+                        className="rounded-md border border-rose-200 px-3 py-1 text-sm font-semibold text-rose-600 transition hover:bg-rose-50 disabled:opacity-40"
                       >
                         Archive
                       </button>
@@ -350,7 +350,7 @@ function UnitsPageView() {
                 <thead className="bg-slate-50 text-slate-500"><tr><th className="px-4 py-3">Code</th><th className="px-4 py-3">Name</th><th className="px-4 py-3">Products</th><th className="px-4 py-3">Actions</th></tr></thead>
                 <tbody>
                   {archiveLoading ? <tr><td colSpan={4} className="px-4 py-6 text-center text-slate-500">Loading archive…</td></tr> : archivedUoms.length === 0 ? <tr><td colSpan={4} className="px-4 py-6 text-center text-slate-500">No archived units.</td></tr> : archivedUoms.map((uom) => (
-                    <tr key={uom.uom_id} className="border-t border-slate-100"><td className="px-4 py-3 font-mono">{uom.code.toUpperCase()}</td><td className="px-4 py-3">{uom.name}</td><td className="px-4 py-3 tabular-nums">{uom.product_count}</td><td className="px-4 py-3"><button type="button" disabled={busy} onClick={() => { setError(""); setRestoreTarget(uom); }} className="rounded-md border border-emerald-200 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50">Restore</button></td></tr>
+                    <tr key={uom.uom_id} className="border-t border-slate-100"><td className="px-4 py-3">{uom.code.toUpperCase()}</td><td className="px-4 py-3">{uom.name}</td><td className="px-4 py-3 tabular-nums">{uom.product_count}</td><td className="px-4 py-3"><button type="button" disabled={busy} onClick={() => { setError(""); setRestoreTarget(uom); }} className="rounded-md border border-emerald-200 px-3 py-1.5 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50">Restore</button></td></tr>
                   ))}
                 </tbody>
               </table>

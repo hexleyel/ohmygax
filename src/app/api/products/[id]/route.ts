@@ -3,9 +3,10 @@ import db from "@/lib/db";
 import { AuthError, requireAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
 import { calculateSellingPrice, validateMarginPricing } from "@/lib/calc";
-import { DuplicateBinLocationError } from "@/lib/errors";
+import { ConflictError, DuplicateBinLocationError } from "@/lib/errors";
 import { BIN_LOCATION_HINT, isBinLocation, normalizeBinLocation } from "@/lib/binLocations";
 import { serialize } from "@/lib/serialize";
+import { loadSettings } from "@/lib/settings";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -35,6 +36,7 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
 
     const existing = await db.product.findUnique({ where: { product_id } });
     if (!existing) return NextResponse.json({ error: "Not found" }, { status: 404 });
+    const category = body.category ?? existing.category;
     const location = body.location === undefined ? existing.location : normalizeBinLocation(body.location);
     const status = body.status ?? existing.status;
     if (location && location.length > 80) {
@@ -59,24 +61,35 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: "Enter a margin percentage before activating pending pricing." }, { status: 400 });
     }
 
+    const settings = changingPricing ? await loadSettings() : null;
     if (changingPricing) {
       const pricingProblem = validateMarginPricing(base_price, margin_pct);
       if (pricingProblem) {
         return NextResponse.json({ error: pricingProblem }, { status: 400 });
       }
-      if (calculateSellingPrice(base_price, margin_pct) <= 0) {
+      if (calculateSellingPrice(base_price, margin_pct, settings?.vatRate ?? 0) <= 0) {
         return NextResponse.json({ error: "Selling price must be above 0." }, { status: 400 });
       }
     }
 
     const selling_price = changingPricing
-      ? calculateSellingPrice(base_price, margin_pct)
+      ? calculateSellingPrice(base_price, margin_pct, settings?.vatRate ?? 0)
       : Number(existing.selling_price);
 
     const updated = await db.$transaction(async (tx) => {
       if (status === "active" && location) {
+        if (body.location !== undefined && location !== existing.location) {
+          const activeLocation = await tx.$queryRaw<{ code: string }[]>`
+            SELECT code FROM warehouse_locations
+            WHERE code = ${location} AND status = 'active'
+            LIMIT 1
+          `;
+          if (activeLocation.length === 0) {
+            throw new ConflictError("Choose an active, empty storage location.");
+          }
+        }
         const occupied = await tx.product.findFirst({
-          where: { location, status: "active", product_id: { not: product_id } },
+          where: { location, product_id: { not: product_id } },
           select: { name: true },
         });
         if (occupied) throw new DuplicateBinLocationError(location, occupied.name);
@@ -86,7 +99,7 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
         where: { product_id },
         data: {
           name: body.name ?? existing.name,
-          category: body.category ?? existing.category,
+          category,
           uom: body.uom ?? existing.uom,
           base_price,
           margin_pct,
@@ -135,6 +148,9 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }
     if (error instanceof DuplicateBinLocationError) {
+      return NextResponse.json({ error: error.message }, { status: 409 });
+    }
+    if (error instanceof ConflictError) {
       return NextResponse.json({ error: error.message }, { status: 409 });
     }
     throw error;

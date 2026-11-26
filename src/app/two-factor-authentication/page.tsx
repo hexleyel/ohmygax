@@ -45,7 +45,9 @@ function VerifyTwoFactor({ onVerified }: { onVerified: () => Promise<void> }) {
         return;
       }
       await onVerified();
-      router.push(data.must_change_password ? "/settings?forcePasswordChange=1" : "/dashboard");
+      router.push(data.must_change_password
+        ? "/settings?forcePasswordChange=1"
+        : data.role === "cashier" ? "/transactions/cash-management" : "/dashboard");
     } finally {
       setSubmitting(false);
     }

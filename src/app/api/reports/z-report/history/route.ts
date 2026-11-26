@@ -20,9 +20,6 @@ export async function GET(req: NextRequest) {
 
     const reports = await db.zReport.findMany({
       where,
-      include: {
-        user: { select: { user_id: true, full_name: true, username: true } },
-      },
       orderBy: { generated_at: "desc" },
     });
 

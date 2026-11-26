@@ -38,8 +38,21 @@ function denominationTotal(counts: DenominationCounts) {
   );
 }
 
+function hasValidDenominationEntry(counts: DenominationCounts) {
+  const enteredQuantities = CASH_DENOMINATIONS
+    .map((denomination) => counts[denomination].trim())
+    .filter((quantity) => quantity !== "");
+  return enteredQuantities.length > 0 && enteredQuantities.every(
+    (quantity) => Number.isInteger(Number(quantity)) && Number(quantity) >= 0,
+  );
+}
+
 function pesoWhole(value: number) {
   return `₱${Math.round(value).toLocaleString("en-PH")}`;
+}
+
+function pesoMoney(value: number) {
+  return new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(value || 0));
 }
 
 function DenominationCounter({
@@ -69,6 +82,9 @@ function DenominationCounter({
               onChange(denomination, value === "" ? "" : String(Math.max(0, Math.floor(Number(value) || 0))));
             }}
           />
+          <span className="mt-2 block text-xs font-medium tabular-nums text-slate-500">
+            Sub-Total: {pesoMoney(denomination * (Number(counts[denomination]) || 0))}
+          </span>
         </label>
       ))}
     </div>
@@ -79,7 +95,7 @@ export default function CashManagementPage() {
   const { user } = useSession();
   const [openSession, setOpenSession] = useState<CashSession | null>(null);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [beginningDenominations, setBeginningDenominations] = useState<DenominationCounts>(emptyDenominations);
+  const [beginningBalanceInput, setBeginningBalanceInput] = useState("");
   const [countedDenominations, setCountedDenominations] = useState<DenominationCounts>(emptyDenominations);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -113,8 +129,8 @@ export default function CashManagementPage() {
     setError("");
     setOpening(true);
     try {
-      await openCashSession(denominationTotal(beginningDenominations));
-      setBeginningDenominations(emptyDenominations());
+      await openCashSession(Number(beginningBalanceInput) || 0);
+      setBeginningBalanceInput("");
       setConfirmOpen(false);
       await load();
     } catch (err) {
@@ -127,10 +143,20 @@ export default function CashManagementPage() {
 
   async function handleClose(e: React.FormEvent) {
     e.preventDefault();
+    if (!hasValidDenominationEntry(countedDenominations)) {
+      setError("Enter a whole-number quantity for at least one denomination. Blank fields count as 0.");
+      return;
+    }
+    setError("");
     setConfirmClose(true);
   }
 
   async function confirmCloseShift() {
+    if (!hasValidDenominationEntry(countedDenominations)) {
+      setError("Enter a whole-number quantity for at least one denomination. Blank fields count as 0.");
+      setConfirmClose(false);
+      return;
+    }
     setError("");
     setClosing(true);
     try {
@@ -151,9 +177,30 @@ export default function CashManagementPage() {
     (sum, t) => sum + Number(t.cash_received || 0),
     0,
   );
+  const cashSales = transactions.reduce(
+    (sum, transaction) => sum + (transaction.payment_method === "cash" ? Number(transaction.total_amount) : 0),
+    0,
+  );
+  const beginningBalance = Number(openSession?.beginning_balance || 0);
+  const expectedCash = beginningBalance + cashSales;
+  const actualCashCounted = denominationTotal(countedDenominations);
+  const variance = actualCashCounted - expectedCash;
+  const varianceText = variance < 0
+    ? `-${pesoMoney(Math.abs(variance))}`
+    : `${variance > 0 ? "+" : ""}${pesoMoney(variance)}`;
+  const sessionDateTime = openSession?.opened_at
+    ? new Date(openSession.opened_at).toLocaleString()
+    : new Date().toLocaleString();
+
+  function printSummary() {
+    const printNode = document.getElementById("cash-session-print");
+    if (!printNode?.isConnected) return;
+    requestAnimationFrame(() => window.print());
+  }
 
   return (
-    <div className="min-h-screen bg-slate-50 p-6 text-slate-900">
+    <>
+    <div className="min-h-screen bg-slate-50 p-6 text-slate-900 print:hidden">
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="text-sm uppercase tracking-[0.3em] text-blue-600">Transactions</p>
@@ -180,40 +227,58 @@ export default function CashManagementPage() {
           <div className="mb-6 rounded-2xl border border-[#e2e8f0] bg-[#ffffff] p-5">
             {openSession ? (
               <form onSubmit={handleClose} className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <p className="text-xs text-slate-500">Beginning Balance</p>
-                    <p className="text-lg font-semibold tabular-nums text-slate-900">
-                      {pesoWhole(Number(openSession.beginning_balance))}
-                    </p>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <div className="rounded-xl bg-slate-50 p-3">
+                    <p className="text-xs font-medium text-slate-500">Expected Cash</p>
+                    <p className="mt-1 text-lg font-bold tabular-nums text-slate-900">{pesoMoney(expectedCash)}</p>
                   </div>
-                  <p className="text-sm text-slate-500">
-                    Actual Cash Counted: <span className="font-semibold text-slate-900">{pesoWhole(denominationTotal(countedDenominations))}</span>
-                  </p>
+                  <div className="rounded-xl bg-slate-50 p-3">
+                    <p className="text-xs font-medium text-slate-500">Actual Cash Counted</p>
+                    <p className="mt-1 text-lg font-bold tabular-nums text-slate-900">{pesoMoney(actualCashCounted)}</p>
+                  </div>
+                  <div className={`rounded-xl p-3 ${Math.abs(variance) < 0.005 ? "bg-emerald-50" : "bg-amber-50"}`}>
+                    <p className="text-xs font-medium text-slate-500">Variance</p>
+                    <p className={`mt-1 text-lg font-bold tabular-nums ${Math.abs(variance) < 0.005 ? "text-emerald-700" : "text-amber-700"}`}>{varianceText}</p>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 p-3">
+                    <p className="text-xs font-medium text-slate-500">Beginning Balance</p>
+                    <p className="mt-1 text-lg font-bold tabular-nums text-slate-900">{pesoMoney(beginningBalance)}</p>
+                  </div>
                 </div>
                 <p className="text-sm font-medium text-slate-600">Count cash by denomination</p>
                 <DenominationCounter
                   counts={countedDenominations}
                   onChange={(denomination, quantity) => setCountedDenominations((counts) => ({ ...counts, [denomination]: quantity }))}
                 />
-                <button className="rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white transition hover:bg-blue-700">
-                  Close Shift
-                </button>
+                <p className="text-xs text-slate-500">Leave denominations you didn&apos;t count blank; blank fields count as 0. Enter a quantity in at least one field to close the shift.</p>
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#e2e8f0] pt-4">
+                  <button type="button" onClick={printSummary} className="rounded-lg border border-slate-200 px-4 py-2 font-semibold text-slate-700 transition hover:bg-slate-50">Print Summary</button>
+                  <div className="flex flex-wrap items-center justify-end gap-3">
+                    <span className={`text-sm font-semibold tabular-nums ${Math.abs(variance) < 0.005 ? "text-emerald-700" : "text-amber-700"}`}>Variance before: {varianceText}</span>
+                    <button className="rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white transition hover:bg-blue-700">Confirm and Close Shift</button>
+                  </div>
+                </div>
               </form>
             ) : (
               <form onSubmit={handleOpen} className="space-y-4">
-                <p className="text-sm font-medium text-slate-600">Beginning cash by denomination</p>
-                <DenominationCounter
-                  counts={beginningDenominations}
-                  onChange={(denomination, quantity) => setBeginningDenominations((counts) => ({ ...counts, [denomination]: quantity }))}
-                />
-                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#e2e8f0] pt-4">
-                  <div>
-                    <p className="text-sm font-medium text-slate-600">Beginning Balance Total</p>
-                    <p className="text-2xl font-semibold tabular-nums text-slate-900">
-                      {pesoWhole(denominationTotal(beginningDenominations))}
-                    </p>
+                <label className="block max-w-md">
+                  <span className="mb-2 block text-sm font-medium text-slate-600">Beginning Balance</span>
+                  <div className="relative">
+                    <span aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-500">₱</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      required
+                      inputMode="decimal"
+                      aria-label="Beginning Balance"
+                      className="[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none w-full rounded-lg border border-[#e2e8f0] bg-slate-100 py-3 pl-8 pr-4 text-right text-lg tabular-nums outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                      value={beginningBalanceInput}
+                      onChange={(event) => setBeginningBalanceInput(event.target.value)}
+                    />
                   </div>
+                </label>
+                <div className="flex justify-end border-t border-[#e2e8f0] pt-4">
                   <button className="rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white transition hover:bg-blue-700">
                     Open Shift
                   </button>
@@ -230,7 +295,7 @@ export default function CashManagementPage() {
             <table className="min-w-full text-left text-sm">
               <thead className="bg-[#f1f5f9] text-slate-500">
                 <tr>
-                  <th className="px-4 py-3">TXN</th>
+                  <th className="px-4 py-3">Transaction #</th>
                   <th className="px-4 py-3">Amount</th>
                   <th className="px-4 py-3">Cash Received</th>
                   <th className="px-4 py-3">Change</th>
@@ -280,7 +345,7 @@ export default function CashManagementPage() {
           <span>
             Beginning Balance:{" "}
             <strong className="text-slate-900">
-              {pesoWhole(denominationTotal(beginningDenominations))}
+              {pesoMoney(Number(beginningBalanceInput) || 0)}
             </strong>
           </span>
         }
@@ -310,5 +375,84 @@ export default function CashManagementPage() {
         onCancel={() => setConfirmClose(false)}
       />
     </div>
+    <div id="cash-session-print" className="hidden" aria-hidden="true">
+      <header className="mb-6 border-b-2 border-black pb-4">
+        <h1 className="text-2xl font-bold">OHMYGAS - Island Gas LPG Store</h1>
+        <p className="mt-2 text-sm">Cash Shift Reconciliation Summary</p>
+        <div className="mt-2 grid grid-cols-2 gap-2 text-sm">
+          <p>Session Date/Time: {sessionDateTime}</p>
+          <p>Shift Operator/Admin: {user?.full_name || "—"}</p>
+          <p>Shift Status: {openSession ? "Open" : "Closed"}</p>
+          <p>Session ID: {openSession?.session_id ?? "—"}</p>
+        </div>
+      </header>
+
+      <section className="mb-6">
+        <h2 className="mb-3 text-lg font-bold">Shift Reconciliation</h2>
+        <div className="grid grid-cols-4 gap-3">
+          <PrintMetric label="Beginning Balance" value={pesoMoney(beginningBalance)} />
+          <PrintMetric label="Expected Cash" value={pesoMoney(expectedCash)} />
+          <PrintMetric label="Actual Cash Counted" value={pesoMoney(actualCashCounted)} />
+          <PrintMetric label="Variance" value={varianceText} />
+        </div>
+      </section>
+
+      <section className="mb-6">
+        <h2 className="mb-3 text-lg font-bold">Cash Breakdown</h2>
+        <table className="w-full border-collapse text-sm">
+          <thead><tr className="border-b border-black text-left"><th className="py-2">Denomination</th><th className="py-2 text-right">Quantity</th><th className="py-2 text-right">Sub-Total</th></tr></thead>
+          <tbody>
+            {CASH_DENOMINATIONS.map((denomination) => (
+              <tr key={denomination} className="border-b border-slate-300">
+                <td className="py-1.5">{pesoMoney(denomination)}</td>
+                <td className="py-1.5 text-right tabular-nums">{Number(countedDenominations[denomination]) || 0}</td>
+                <td className="py-1.5 text-right tabular-nums">{pesoMoney(denomination * (Number(countedDenominations[denomination]) || 0))}</td>
+              </tr>
+            ))}
+            <tr className="border-t-2 border-black font-bold"><td className="py-2">Total Cash Counted</td><td /><td className="py-2 text-right">{pesoMoney(actualCashCounted)}</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section>
+        <h2 className="mb-3 text-lg font-bold">Shift Transactions</h2>
+        <table className="w-full border-collapse text-sm">
+          <thead><tr className="border-b border-black text-left"><th className="py-2">Transaction #</th><th className="py-2">Method</th><th className="py-2 text-right">Amount</th><th className="py-2 text-right">Cash Received</th><th className="py-2 text-right">Change</th></tr></thead>
+          <tbody>
+            {transactions.length === 0 ? <tr><td colSpan={5} className="py-4 text-center">No transactions recorded.</td></tr> : transactions.map((transaction) => (
+              <tr key={transaction.transaction_id} className="border-b border-slate-300">
+                <td className="py-1.5">#{transaction.transaction_id}</td><td className="py-1.5">{transaction.payment_method}</td>
+                <td className="py-1.5 text-right tabular-nums">{pesoMoney(transaction.total_amount)}</td>
+                <td className="py-1.5 text-right tabular-nums">{transaction.cash_received === null ? "—" : pesoMoney(transaction.cash_received)}</td>
+                <td className="py-1.5 text-right tabular-nums">{transaction.change_amount === null ? "—" : pesoMoney(transaction.change_amount)}</td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot><tr className="border-t-2 border-black font-bold"><td className="py-2" colSpan={2}>TOTALS</td><td className="py-2 text-right">{pesoMoney(totalAmount)}</td><td className="py-2 text-right">{pesoMoney(totalCashReceived)}</td><td /></tr></tfoot>
+        </table>
+      </section>
+    </div>
+    <style jsx global>{`
+      @page { margin: 12mm; }
+      @media print {
+        body * { visibility: hidden !important; }
+        #cash-session-print, #cash-session-print * { visibility: visible !important; }
+        #cash-session-print {
+          display: block !important;
+          position: absolute !important;
+          inset: 0 auto auto 0 !important;
+          width: 100% !important;
+          padding: 0 !important;
+          color: #000 !important;
+          background: #fff !important;
+          font-family: Arial, sans-serif !important;
+        }
+      }
+    `}</style>
+    </>
   );
+}
+
+function PrintMetric({ label, value }: { label: string; value: string }) {
+  return <div className="border border-black p-3"><p className="text-xs">{label}</p><p className="mt-1 text-base font-bold tabular-nums">{value}</p></div>;
 }

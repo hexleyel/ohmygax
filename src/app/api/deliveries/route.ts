@@ -14,7 +14,7 @@ export async function GET(req: NextRequest) {
     requireAuth(req);
     const deliveries = await db.delivery.findMany({
       include: { customer: true, items: { include: { product: true } } },
-      orderBy: { created_at: "desc" },
+      orderBy: [{ created_at: "desc" }, { delivery_id: "desc" }],
     });
     return NextResponse.json(serialize(deliveries));
   } catch (error) {
@@ -45,6 +45,15 @@ type Item = { product_id: number; quantity: number; without_cylinder_qty: number
 export async function POST(req: NextRequest) {
   try {
     const session = requireAuth(req);
+    const shiftClosedMessage = "Cannot create delivery while the shift is closed. Please open a shift first.";
+    const openShift = await db.cashSession.findFirst({
+      where: { user_id: session.user_id, status: "open" },
+      orderBy: { opened_at: "desc" },
+    });
+    if (!openShift) {
+      return NextResponse.json({ success: false, error: shiftClosedMessage }, { status: 400 });
+    }
+
     const body = await req.json();
     const items: Item[] = Array.isArray(body.items)
       ? body.items.map((item: IncomingItem) => ({
@@ -134,14 +143,26 @@ export async function POST(req: NextRequest) {
       };
     });
     const subtotal = Number(items.reduce((sum, item) => sum + item.quantity * (priceMap.get(item.product_id) || 0), 0).toFixed(2));
+    const bulkDiscount = Number(items.reduce((sum, item) => {
+      const product = productMap.get(item.product_id)!;
+      return sum + (cylinderCodes.has(product.category) && item.quantity >= settings.bulkDiscountThreshold
+        ? item.quantity * (priceMap.get(item.product_id) || 0) * settings.bulkDiscountRate / 100
+        : 0);
+    }, 0).toFixed(2));
     const cylinderFees = Number(lineData.reduce((sum, line) => sum + line.cylinder_fee, 0).toFixed(2));
     const vatAmount = calculateVatAmount(subtotal, settings.vatRate);
-    const total_amount = Number((subtotal + cylinderFees).toFixed(2));
+    const total_amount = Number((subtotal + cylinderFees - bulkDiscount).toFixed(2));
     if (![subtotal, cylinderFees, vatAmount, total_amount].every(Number.isFinite)) {
       return NextResponse.json({ success: false, error: "Could not calculate a valid delivery total." }, { status: 400 });
     }
 
     const withRefs = await db.$transaction(async (tx) => {
+      const currentShift = await tx.cashSession.findFirst({
+        where: { user_id: session.user_id, status: "open" },
+        orderBy: { opened_at: "desc" },
+      });
+      if (!currentShift) throw new Error(shiftClosedMessage);
+
       const delivery = await tx.delivery.create({
         data: {
           customer: { connect: { customer_id: resolvedCustomerId } },
@@ -152,6 +173,7 @@ export async function POST(req: NextRequest) {
           payment_method: paymentMethod,
           gcash_mobile: gcashMobile,
           gcash_reference: gcashReference,
+          session: { connect: { session_id: currentShift.session_id } },
           total_amount,
           items: {
             create: lineData.map((item) => ({

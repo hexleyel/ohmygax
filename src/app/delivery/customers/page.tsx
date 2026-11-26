@@ -30,7 +30,7 @@ const CUSTOMER_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function sanitizePhone(value: string) {
   const digits = value.replace(/\D/g, "");
-  return `${value.trimStart().startsWith("+") ? "+" : ""}${digits}`.slice(0, 12);
+  return `${value.trimStart().startsWith("+") ? "+" : ""}${digits.slice(0, 11)}`;
 }
 
 const TYPE_STYLES: Record<string, string> = {
@@ -290,7 +290,7 @@ export default function CustomersPage() {
           </div>
           <div className="mt-4 flex flex-wrap gap-2">
             <button type="submit" disabled={!canSave || saving} className="rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50">
-              {editingId ? "Update Customer" : "Save Customer"}
+              {editingId ? "Update" : "Save Customer"}
             </button>
             <button type="button" onClick={closeForm} className="rounded-lg border border-[#e2e8f0] px-4 py-2 font-semibold text-slate-600 transition hover:bg-slate-50">
               Cancel
@@ -388,7 +388,7 @@ export default function CustomersPage() {
         open={saveConfirmOpen}
         title={editingId ? "Update Customer?" : "Save Customer?"}
         message={editingId ? "Are you sure you want to update this customer?" : "Are you sure you want to save this customer?"}
-        confirmLabel={editingId ? "Update Customer" : "Save Customer"}
+        confirmLabel={editingId ? "Update" : "Save Customer"}
         cancelLabel="Go back"
         busy={saving}
         onConfirm={confirmSaveCustomer}

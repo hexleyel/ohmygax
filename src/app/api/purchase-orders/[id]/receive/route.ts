@@ -3,7 +3,7 @@ import db from "@/lib/db";
 import { AuthError, requireAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
 import { cylinderCategoryCodes } from "@/lib/categories";
-import { DuplicateBinLocationError, InsufficientStockError } from "@/lib/errors";
+import { InsufficientStockError } from "@/lib/errors";
 import { serialize } from "@/lib/serialize";
 import { stockTierQuantities } from "@/lib/stockTiers";
 import { BIN_LOCATION_HINT, isBinLocation } from "@/lib/binLocations";
@@ -16,6 +16,8 @@ import {
 } from "@/lib/receiving";
 
 type RouteParams = { params: Promise<{ id: string }> };
+
+class InactiveWarehouseLocationError extends Error {}
 
 /**
  * Receives ONE line of a purchase order.
@@ -114,21 +116,58 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     );
 
     const updated = await db.$transaction(async (tx) => {
-      if (location !== undefined && status !== "pending") {
-        if (location && line.product.status === "active") {
-          const occupied = await tx.product.findFirst({
-            where: {
-              location,
-              status: "active",
-              product_id: { not: line.product_id },
-            },
-            select: { name: true },
-          });
-          if (occupied) throw new DuplicateBinLocationError(location, occupied.name);
+      let warehouseLocationId: number | null = null;
+      if (location && status !== "pending") {
+        const locations = await tx.$queryRaw<{ location_id: number; status: string }[]>`
+          SELECT location_id, status FROM warehouse_locations WHERE code = ${location} LIMIT 1
+        `;
+        let warehouseLocation = locations[0];
+        if (warehouseLocation?.status !== undefined && warehouseLocation.status !== "active") {
+          throw new InactiveWarehouseLocationError(`Storage location ${location} is archived.`);
         }
-        await tx.product.update({
-          where: { product_id: line.product_id },
-          data: { location: location || null },
+        if (!warehouseLocation) {
+          const locationType = location.startsWith("SHELF-") ? "SHELF" : "RACK";
+          await tx.$executeRaw`
+            INSERT INTO warehouse_locations (code, location_type, status)
+            VALUES (${location}, ${locationType}, 'active')
+          `;
+          const createdLocations = await tx.$queryRaw<{ location_id: number; status: string }[]>`
+            SELECT location_id, status FROM warehouse_locations WHERE code = ${location} LIMIT 1
+          `;
+          warehouseLocation = createdLocations[0];
+        }
+        if (!warehouseLocation) throw new Error(`Failed to resolve storage location ${location}.`);
+        warehouseLocationId = Number(warehouseLocation.location_id);
+      }
+      const priorLocationId = line.warehouse_location_id;
+      const previouslyReceivedStock = Math.max(0, line.received_qty - line.damaged_qty);
+      if (
+        warehouseLocationId !== null &&
+        priorLocationId !== null &&
+        warehouseLocationId !== priorLocationId &&
+        previouslyReceivedStock > 0
+      ) {
+        await tx.inventoryLog.create({
+          data: {
+            product_id: line.product_id,
+            warehouse_location_id: priorLocationId,
+            change_type: "out",
+            quantity: previouslyReceivedStock,
+            reason: `Moved receipt from ${order.reference_no ?? `PO #${po_id}`} to ${location}`,
+            ref_type: "purchase_order",
+            ref_id: po_id,
+          },
+        });
+        await tx.inventoryLog.create({
+          data: {
+            product_id: line.product_id,
+            warehouse_location_id: warehouseLocationId,
+            change_type: "in",
+            quantity: previouslyReceivedStock,
+            reason: `Moved receipt from ${order.reference_no ?? `PO #${po_id}`} to ${location}`,
+            ref_type: "purchase_order",
+            ref_id: po_id,
+          },
         });
       }
       if (delta !== 0) {
@@ -166,10 +205,12 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         await tx.inventoryLog.create({
           data: {
             product_id: line.product_id,
+            warehouse_location_id: warehouseLocationId ?? priorLocationId,
             change_type: delta > 0 ? "in" : "adjustment",
             quantity: Math.abs(delta),
             reason:
               `${delta > 0 ? "Received" : "Corrected"} on ${order.reference_no ?? `PO #${po_id}`}` +
+              `${location ? ` at ${location}` : ""}` +
               `${damaged_qty ? ` (${damaged_qty} damaged, not stocked)` : ""}` +
               `${note ? ` — ${note}` : ""}`,
             ref_type: "purchase_order",
@@ -188,6 +229,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
           receive_status: status,
           receive_note: note || null,
           received_at: status === "pending" ? null : new Date(),
+          warehouse_location_id: warehouseLocationId ?? priorLocationId,
         },
       });
 
@@ -235,7 +277,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     if (error instanceof AuthError) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }
-    if (error instanceof DuplicateBinLocationError) {
+    if (error instanceof InactiveWarehouseLocationError) {
       return NextResponse.json({ error: error.message }, { status: 409 });
     }
     throw error;

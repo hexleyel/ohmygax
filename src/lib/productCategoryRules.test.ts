@@ -2,14 +2,14 @@ import { describe, expect, it } from "vitest";
 import { defaultsForProductName } from "./productCategoryRules";
 
 describe("defaultsForProductName", () => {
-  it("classifies LPG products as cylinders sold by the cylinder", () => {
+  it("classifies LPG products with kilogram as their unit", () => {
     expect(defaultsForProductName("11kg LPG Cylinder")).toEqual({
       categoryCode: "cylinder",
-      uomCode: "cylinder",
+      uomCode: "kg",
     });
     expect(defaultsForProductName("lpg refill")).toEqual({
       categoryCode: "cylinder",
-      uomCode: "cylinder",
+      uomCode: "kg",
     });
   });
 

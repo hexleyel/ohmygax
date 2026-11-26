@@ -24,12 +24,13 @@ export async function checkout(payload: {
 }
 
 /** Records a cart line being voided before checkout, for the audit trail. */
-export async function recordVoidedItem(product_id: number, quantity: number) {
+export async function recordVoidedItem(product_id: number, quantity: number, pin?: string) {
   const res = await fetch("/api/pos/void-item", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ product_id, quantity }),
+    body: JSON.stringify({ product_id, quantity, pin }),
   });
-  if (!res.ok) throw new Error("Failed to record voided item");
-  return res.json();
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Failed to record voided item");
+  return data;
 }

@@ -23,10 +23,10 @@ export async function GET(req: NextRequest) {
       }
       // Date picker values describe local calendar dates. Shift their UTC
       // midnight values by the browser offset to include the full local day.
-      if (fromDate) fromDate.setUTCMinutes(fromDate.getUTCMinutes() - tzOffset);
+      if (fromDate) fromDate.setUTCMinutes(fromDate.getUTCMinutes() + tzOffset);
       if (toDate) {
         toDate.setUTCDate(toDate.getUTCDate() + 1);
-        toDate.setUTCMinutes(toDate.getUTCMinutes() - tzOffset);
+        toDate.setUTCMinutes(toDate.getUTCMinutes() + tzOffset);
       }
       where.transaction_date = {
         ...(fromDate ? { gte: fromDate } : {}),

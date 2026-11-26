@@ -48,13 +48,11 @@ export const SIDEBAR_NAV: SidebarItem[] = [
         type: "link",
         label: "Purchase Orders",
         href: "/transactions/purchase-orders",
-        adminOnly: true,
       },
       {
         type: "link",
         label: "Receive Orders",
         href: "/transactions/receive-orders",
-        adminOnly: true,
       },
     ],
   },

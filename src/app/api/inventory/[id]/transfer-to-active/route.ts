@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import db from "@/lib/db";
 import { AuthError, requireAuth } from "@/lib/auth";
+import { writeAuditLog } from "@/lib/audit";
 import { serialize } from "@/lib/serialize";
 import { stockTierQuantities } from "@/lib/stockTiers";
 
@@ -10,7 +11,7 @@ class PendingMarginError extends Error {}
 
 export async function POST(req: NextRequest, { params }: RouteParams) {
   try {
-    requireAuth(req, "admin");
+    const session = requireAuth(req, "admin");
     const { id } = await params;
     const productId = Number(id);
     const body = await req.json();
@@ -53,6 +54,13 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
           quantity,
           reason: "Warehouse to Store: Reserve Stock to In Stock",
         },
+      });
+
+      await writeAuditLog(tx, {
+        user: session,
+        action: "STOCK_TRANSFER_TO_STORE",
+        module: "Warehouse",
+        details: `Transferred ${quantity} units of ${current.name} from Reserve Stock to Current Stock at ${current.location ?? "UNASSIGNED"}.`,
       });
 
       return tx.product.findUniqueOrThrow({ where: { product_id: productId } });

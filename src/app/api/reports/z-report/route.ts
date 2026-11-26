@@ -7,7 +7,7 @@ import { serialize } from "@/lib/serialize";
 
 export async function POST(req: NextRequest) {
   try {
-    const session = requireAuth(req);
+    const session = requireAuth(req, "admin");
     const summary = await buildInterimSalesSummary();
 
     // Mirror of the UI rule: the drawer must be counted and the shift closed

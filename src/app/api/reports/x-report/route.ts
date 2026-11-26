@@ -12,6 +12,10 @@ export async function GET(req: NextRequest) {
     if (error instanceof AuthError) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }
-    throw error;
+    console.error("X report error:", error);
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : "Could not load X report." },
+      { status: 500 },
+    );
   }
 }

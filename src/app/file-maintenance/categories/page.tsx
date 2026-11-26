@@ -183,7 +183,7 @@ function CategoriesPageView() {
           <p className="mt-1 text-sm text-slate-500">{categories.length} ACTIVE CATEGORIES</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button type="button" onClick={() => void openArchive()} className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition hover:border-blue-500 hover:text-blue-700">
+          <button type="button" onClick={() => void openArchive()} className="rounded-lg border border-[#e2e8f0] px-4 py-2 text-sm text-slate-600 transition hover:border-blue-600 hover:text-blue-700">
             View Archive
           </button>
           <button type="button" onClick={() => showForm ? clearForm() : startAdd()} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700">
@@ -247,7 +247,7 @@ function CategoriesPageView() {
                 <td className="px-4 py-3">
                   <div className="flex gap-2">
                     <button type="button" onClick={() => startEdit(category)} className="rounded-md border border-[#e2e8f0] px-2 py-1 text-xs text-slate-600 hover:border-blue-600 hover:text-blue-700">Edit</button>
-                    <button type="button" onClick={() => { setArchiveTarget(category); setArchiveError(""); }} className="rounded-md border border-rose-200 px-2 py-1 text-xs font-medium text-rose-600 transition hover:bg-rose-50">Archive</button>
+                    <button type="button" onClick={() => { setArchiveTarget(category); setArchiveError(""); }} className="rounded-md border border-rose-200 px-3 py-1 text-xs font-semibold text-rose-600 transition hover:bg-rose-50">Archive</button>
                   </div>
                 </td>
               </tr>

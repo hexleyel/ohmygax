@@ -37,11 +37,18 @@ export function generateGcashReference() {
 }
 
 /**
- * Product code, e.g. CYL-00007. The prefix comes from the category so the code
+ * Product code, e.g. LPG-00007. The prefix comes from the category so the code
  * says what the item is at a glance; the number is the row id, which keeps it
  * unique without a separate counter.
  */
-export function buildProductCode(categoryCode: string, productId: number) {
-  const prefix = (categoryCode || "GEN").slice(0, 3).toUpperCase();
+export function buildProductCode(categoryCode: string, productId: number, isCylinder = false) {
+  const normalizedCategory = String(categoryCode || "").trim().toLowerCase();
+  const prefix = isCylinder || normalizedCategory === "lpg" || normalizedCategory === "cylinder"
+    ? "LPG"
+    : normalizedCategory === "appliance"
+      ? "APP"
+      : normalizedCategory === "accessory"
+        ? "ACC"
+        : normalizedCategory.replace(/[^a-z]/g, "").slice(0, 3).toUpperCase() || "GEN";
   return `${prefix}-${String(productId).padStart(5, "0")}`;
 }

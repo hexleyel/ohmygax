@@ -15,7 +15,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     // Completed deliveries already moved stock — cancelling them after the
     // fact would need a separate reversal flow, not a plain status flip.
     const guarded = await db.delivery.updateMany({
-      where: { delivery_id, status: { in: ["pending", "in_transit"] } },
+      where: { delivery_id, status: "pending" },
       data: { status: "cancelled" },
     });
     if (guarded.count === 0) {

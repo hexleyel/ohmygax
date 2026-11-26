@@ -8,6 +8,7 @@ import { stockTierQuantities } from "@/lib/stockTiers";
 import { cylinderCategoryCodes } from "@/lib/categories";
 import { DuplicateBinLocationError } from "@/lib/errors";
 import { BIN_LOCATION_HINT, isBinLocation, normalizeBinLocation } from "@/lib/binLocations";
+import { DEFAULT_SETTINGS } from "@/lib/defaultSettings";
 
 export async function GET(req: NextRequest) {
   try {
@@ -92,18 +93,44 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
 
     const base_price = Number(body.base_price) || 0;
-    const margin_pct = Number(body.margin_pct) || 0;
+    const marginSetting = await db.settings.findUnique({ where: { key: "default_markup_pct" } });
+    const defaultMarkup = Number(marginSetting?.value ?? DEFAULT_SETTINGS.default_markup_pct);
+    const requestedMargin = body.margin_pct !== undefined ? Number(body.margin_pct) : Number.NaN;
+    if (body.margin_pct !== undefined && !Number.isFinite(requestedMargin)) {
+      return NextResponse.json({ error: "Margin must be a valid percentage." }, { status: 400 });
+    }
+    const margin_pct = Number.isFinite(requestedMargin)
+      ? requestedMargin
+      : Number.isFinite(defaultMarkup) ? defaultMarkup : Number(DEFAULT_SETTINGS.default_markup_pct);
     // New products remain unsellable until an admin explicitly saves pricing
     // in Price Management. A zero selling price is the persisted Pending marker.
     const selling_price = 0;
     const initialStock = Number(body.stock_qty) || 0;
     const location = normalizeBinLocation(body.location);
+    const requestedUomId = body.uomId ?? body.uom_id;
+    let uom = typeof body.uom === "string" ? body.uom.trim() : "";
+    if (requestedUomId !== undefined && requestedUomId !== null && requestedUomId !== "") {
+      const uomId = Number(requestedUomId);
+      if (!Number.isInteger(uomId) || uomId <= 0) {
+        return NextResponse.json({ error: "Select a valid unit of measurement." }, { status: 400 });
+      }
+      const selectedUom = await db.uom.findUnique({ where: { uom_id: uomId } });
+      if (!selectedUom) {
+        return NextResponse.json({ error: "Selected unit of measurement was not found." }, { status: 400 });
+      }
+      uom = selectedUom.code;
+    }
+    const cylinderCodes = await cylinderCategoryCodes();
+    const isCylinder = cylinderCodes.has(String(body.category ?? ""));
 
     if (!String(body.name ?? "").trim()) {
       return NextResponse.json({ error: "Product name is required." }, { status: 400 });
     }
     if (!String(body.category ?? "").trim()) {
       return NextResponse.json({ error: "Category is required." }, { status: 400 });
+    }
+    if (!uom) {
+      return NextResponse.json({ error: "Unit of measurement is required." }, { status: 400 });
     }
     if (location && location.length > 80) {
       return NextResponse.json({ error: "Bin location must be 80 characters or fewer." }, { status: 400 });
@@ -115,7 +142,7 @@ export async function POST(req: NextRequest) {
     // Both statements run in one transaction: the row is created to obtain its
     // id, then the code is derived from that id. Without the transaction a
     // failure in between would leave a product wearing its TMP- placeholder.
-    const coded = await db.$transaction(async (tx) => {
+    const newProduct = await db.$transaction(async (tx) => {
       if (location) {
         const occupied = await tx.product.findFirst({
           where: { location, status: "active" },
@@ -126,9 +153,9 @@ export async function POST(req: NextRequest) {
       const created = await tx.product.create({
         data: {
           sku: `TMP-${Date.now()}`,
-        name: body.name,
+          name: body.name,
           category: body.category,
-          uom: body.uom,
+          uom,
           base_price,
           margin_pct,
           selling_price,
@@ -159,7 +186,10 @@ export async function POST(req: NextRequest) {
 
       return tx.product.update({
         where: { product_id: created.product_id },
-        data: { sku: buildProductCode(body.category, created.product_id), location: assignedLocation },
+        data: {
+          sku: buildProductCode(body.category, created.product_id, isCylinder),
+          location: assignedLocation,
+        },
       });
     }, { isolationLevel: "Serializable" });
 
@@ -167,10 +197,10 @@ export async function POST(req: NextRequest) {
       user: session,
       action: "PRODUCT_CREATE",
       module: "Product Management",
-      details: `Created product ${coded.sku} — ${coded.name}`,
+      details: `Created product ${newProduct.sku} — ${newProduct.name}`,
     });
 
-    return NextResponse.json(serialize(coded), { status: 201 });
+    return NextResponse.json(serialize(newProduct), { status: 201 });
   } catch (error) {
     if (error instanceof AuthError) {
       return NextResponse.json({ error: error.message }, { status: error.status });
@@ -178,6 +208,10 @@ export async function POST(req: NextRequest) {
     if (error instanceof DuplicateBinLocationError) {
       return NextResponse.json({ error: error.message }, { status: 409 });
     }
-    throw error;
+    console.error("Product creation error:", error);
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : String(error) },
+      { status: 500 },
+    );
   }
 }

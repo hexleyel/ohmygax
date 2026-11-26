@@ -15,6 +15,7 @@ type CartItem = {
   product_id: number;
   quantity: number;
   without_cylinder_qty?: number;
+  returned_cylinder_qty?: number;
 };
 
 export async function POST(req: NextRequest) {
@@ -68,14 +69,23 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const settings = await loadSettings();
+    const [settings, cylinderCodes] = await Promise.all([loadSettings(), cylinderCategoryCodes()]);
+
+    for (const item of items) {
+      const returnedQty = Number(item.returned_cylinder_qty ?? 0);
+      const product = productMap.get(Number(item.product_id))!;
+      if (!Number.isInteger(returnedQty) || returnedQty < 0 || returnedQty > item.quantity || (returnedQty > 0 && !cylinderCodes.has(product.category))) {
+        return NextResponse.json({ error: `Invalid returned-cylinder quantity for ${product.name}.` }, { status: 400 });
+      }
+    }
 
     const lines: CartLine[] = items.map((item) => {
       const product = productMap.get(Number(item.product_id))!;
       return {
         quantity: item.quantity,
         unitPrice: Number(product.selling_price),
-        withoutCylinderQty: Number(item.without_cylinder_qty) || 0,
+        returnedCylinderQty: Number(item.returned_cylinder_qty ?? 0),
+        bulkDiscountEligible: cylinderCodes.has(product.category),
       };
     });
 
@@ -179,21 +189,16 @@ export async function POST(req: NextRequest) {
       });
       transaction.reference_no = referenceNo;
 
-      const cylinderCodes = await cylinderCategoryCodes(tx);
-
       for (const item of items) {
         const product = productMap.get(Number(item.product_id))!;
         const price = Number(product.selling_price);
         const lineSubtotal = Number((price * item.quantity).toFixed(2));
 
         const isCylinder = cylinderCodes.has(product.category);
-        // Clamp so a line can never claim more "no empty traded in" units than
-        // it actually sold.
-        const withoutQty = isCylinder
-          ? Math.min(Math.max(Number(item.without_cylinder_qty) || 0, 0), item.quantity)
+        const exchangedQty = isCylinder
+          ? Math.min(Math.max(Number(item.returned_cylinder_qty) || 0, 0), item.quantity)
           : 0;
-        // Units where the customer DID hand back an empty.
-        const exchangedQty = isCylinder ? item.quantity - withoutQty : 0;
+        const withoutQty = isCylinder ? item.quantity - exchangedQty : 0;
 
         await tx.transactionDetail.create({
           data: {

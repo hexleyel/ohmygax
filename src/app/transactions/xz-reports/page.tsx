@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { generateZReport, getXReport } from "@/utils/api-services/reportService";
 import ConfirmDialog from "@/components/ConfirmDialog";
+import { useSession } from "@/context/SessionContext";
 
 type Summary = {
   terminal: string;
@@ -26,6 +27,7 @@ type Summary = {
 };
 
 export default function XZReportsPage() {
+  const { user, loading: sessionLoading } = useSession();
   const [summary, setSummary] = useState<Summary | null>(null);
   const [zResult, setZResult] = useState<Summary | null>(null);
   const [loading, setLoading] = useState(true);
@@ -35,8 +37,12 @@ export default function XZReportsPage() {
 
   async function load() {
     setLoading(true);
+    setError("");
     try {
       setSummary(await getXReport());
+    } catch (err) {
+      setSummary(null);
+      setError(err instanceof Error ? err.message : "Failed to load X report");
     } finally {
       setLoading(false);
     }
@@ -62,7 +68,8 @@ export default function XZReportsPage() {
     }
   }
 
-  const canGenerate = Boolean(summary?.canGenerateZ);
+  const isAdmin = user?.role === "admin";
+  const canGenerate = isAdmin && Boolean(summary?.canGenerateZ);
 
   return (
     <div className="min-h-screen bg-slate-50 p-6 text-slate-900">
@@ -77,7 +84,7 @@ export default function XZReportsPage() {
         </div>
       ) : null}
 
-      {loading ? (
+      {loading || sessionLoading ? (
         <p className="text-slate-500">Loading…</p>
       ) : (
         <div className="grid gap-6 md:grid-cols-2">
@@ -116,7 +123,13 @@ export default function XZReportsPage() {
               <p className="mb-4 text-sm text-slate-500">Not generated yet.</p>
             )}
 
-            {!canGenerate && !zResult ? (
+            {!isAdmin ? (
+              <div className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                Only administrators can generate end-of-day Z-Reports.
+              </div>
+            ) : null}
+
+            {isAdmin && !canGenerate && !zResult ? (
               <div className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
                 Close the shift and enter the actual cash counted in{" "}
                 <Link href="/transactions/cash-management" className="font-semibold underline">
@@ -134,7 +147,7 @@ export default function XZReportsPage() {
               <button
                 type="button"
                 onClick={() => setConfirmOpen(true)}
-                disabled={generating || !canGenerate}
+                disabled={generating || !canGenerate || user?.role !== "admin"}
                 className="flex-1 rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {generating ? "Generating…" : "Generate Z Report"}

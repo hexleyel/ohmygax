@@ -4,7 +4,8 @@ import { AuthError, requireAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
 import { buildPurchaseOrderNo } from "@/lib/reference";
 import { serialize } from "@/lib/serialize";
-import { duplicateProductIds } from "@/lib/receiving";
+import { purchaseOrderLineKey } from "@/lib/purchaseOrderLineKey";
+import { todayInManila } from "@/lib/dateOnly";
 
 export async function GET(req: NextRequest) {
   try {
@@ -51,22 +52,32 @@ type POItem = { product_id: number; quantity: number; unit_cost: number };
 
 export async function POST(req: NextRequest) {
   try {
-    const session = requireAuth(req, "admin");
+    const session = requireAuth(req);
     const body = await req.json();
     const items: POItem[] = Array.isArray(body.items) ? body.items : [];
 
-    // One line per product: merging is the caller's job, and a duplicate here
-    // almost always means the same item was picked twice by mistake. Compared
-    // by product id, never by name.
-    if (duplicateProductIds(items).length > 0) {
-      return NextResponse.json(
-        { error: "The same product appears on more than one line." },
-        { status: 400 },
-      );
-    }
-
     if (items.length === 0) {
       return NextResponse.json({ error: "At least one item is required" }, { status: 400 });
+    }
+
+    const productIds = items.map((item) => Number(item.product_id));
+    if (productIds.some((productId) => !Number.isInteger(productId) || productId < 1)) {
+      return NextResponse.json({ error: "Select a valid product for each line." }, { status: 400 });
+    }
+    const selectedProducts = await db.product.findMany({
+      where: { product_id: { in: [...new Set(productIds)] }, status: "active" },
+      select: { product_id: true, name: true, category: true, uom: true },
+    });
+    if (selectedProducts.length !== new Set(productIds).size) {
+      return NextResponse.json({ error: "One or more selected products are no longer active." }, { status: 400 });
+    }
+    const productById = new Map(selectedProducts.map((product) => [product.product_id, product]));
+    const lineKeys = items.map((item) => purchaseOrderLineKey(productById.get(Number(item.product_id))!));
+    if (new Set(lineKeys).size !== lineKeys.length) {
+      return NextResponse.json(
+        { error: "The same product and UOM / size cannot appear on more than one line. Increase its quantity instead." },
+        { status: 400 },
+      );
     }
 
     const deliveryDate = typeof body.estimated_delivery === "string"
@@ -74,6 +85,9 @@ export async function POST(req: NextRequest) {
       : null;
     if (!deliveryDate || Number.isNaN(deliveryDate.getTime()) || deliveryDate.toISOString().slice(0, 10) !== body.estimated_delivery) {
       return NextResponse.json({ error: "Choose a valid estimated delivery date." }, { status: 400 });
+    }
+    if (body.estimated_delivery < todayInManila()) {
+      return NextResponse.json({ error: "Estimated delivery date must be today or later." }, { status: 400 });
     }
 
     const total_amount = items.reduce(

@@ -8,8 +8,8 @@
 export type CategoryDefault = { categoryCode: string; uomCode: string };
 
 const NAME_RULES: { pattern: RegExp; defaults: CategoryDefault }[] = [
-  // LPG is always sold as a cylinder, whatever else the name says.
-  { pattern: /\blpg\b/i, defaults: { categoryCode: "cylinder", uomCode: "cylinder" } },
+  // LPG products use kilogram as their unit of measurement.
+  { pattern: /\blpg\b/i, defaults: { categoryCode: "cylinder", uomCode: "kg" } },
 ];
 
 /**

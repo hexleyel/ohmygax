@@ -34,7 +34,6 @@ type AdjustmentHistoryEntry = {
 
 function StockAdjustmentPageView() {
   const [products, setProducts] = useState<Product[]>([]);
-  const [tiers, setTiers] = useState<Record<number, StockTier>>({});
   const [selected, setSelected] = useState<{ product: Product; tier: StockTier } | null>(null);
   const [adjustment, setAdjustment] = useState("");
   const [reason, setReason] = useState("");
@@ -62,7 +61,7 @@ function StockAdjustmentPageView() {
     setError("");
     setAdjustment("");
     setReason("");
-    setSelected({ product, tier: tiers[product.product_id] ?? "new" });
+    setSelected({ product, tier: "new" });
   }
 
   async function openHistory() {
@@ -155,49 +154,37 @@ function StockAdjustmentPageView() {
         <table className="min-w-full text-left text-sm">
           <thead className="bg-[#f1f5f9] text-slate-500">
             <tr>
-              <th className="px-4 py-3">Products</th>
-              <th className="px-4 py-3 text-right">Qty</th>
-              <th className="px-4 py-3">Adjustment</th>
+              <th className="px-4 py-3">Product</th>
+              <th className="px-4 py-3 text-center">Current Stock</th>
+              <th className="px-4 py-3 text-center">Reserve Stock</th>
+              <th className="px-4 py-3 text-right">Actions</th>
             </tr>
           </thead>
           <tbody>
             {products.length === 0 ? (
               <tr>
-                <td colSpan={3} className="px-4 py-6 text-center text-slate-500">
+                <td colSpan={4} className="px-4 py-6 text-center text-slate-500">
                   No products found.
                 </td>
               </tr>
             ) : products.map((product) => {
-              const tier = tiers[product.product_id] ?? "new";
-              const quantity = tier === "new" ? product.new_stock_qty : product.old_stock_qty;
               return (
-                <tr key={product.product_id} className="border-t border-[#e2e8f0]">
+                <tr key={product.product_id} className="border-b border-[#e2e8f0] last:border-0">
                   <td className="px-4 py-3">
                     <p className="font-medium">{product.name}</p>
-                    <p className="mb-2 text-xs text-slate-500">{product.sku}</p>
-                    <select
-                      aria-label={`Stock type for ${product.name}`}
-                      value={tier}
-                      onChange={(e) =>
-                        setTiers((current) => ({
-                          ...current,
-                          [product.product_id]: e.target.value as StockTier,
-                        }))
-                      }
-                      className="rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm text-slate-900"
-                    >
-                      <option value="new">Reserve Stock</option>
-                      <option value="old">Current Stock</option>
-                    </select>
+                    <p className="text-sm text-slate-500">{product.sku}</p>
                   </td>
-                  <td className="px-4 py-3 text-right font-semibold tabular-nums">
-                    {quantity} {product.uom.toUpperCase()}
+                  <td className="px-4 py-3 text-center font-normal tabular-nums">
+                    {product.old_stock_qty}
                   </td>
-                  <td className="px-4 py-3">
+                  <td className="px-4 py-3 text-center font-normal tabular-nums">
+                    {product.new_stock_qty}
+                  </td>
+                  <td className="px-4 py-3 text-right">
                     <button
                       type="button"
                       onClick={() => openAdjustment(product)}
-                      className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-blue-700"
+                      className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700"
                     >
                       Adjust
                     </button>
@@ -227,6 +214,17 @@ function StockAdjustmentPageView() {
               {selected.tier === "new" ? selected.product.new_stock_qty : selected.product.old_stock_qty}{" "}
               {selected.product.uom.toUpperCase()}
             </p>
+
+            <label className="mb-1 block text-sm text-slate-500" htmlFor="adjustment-stock-tier">Stock type</label>
+            <select
+              id="adjustment-stock-tier"
+              value={selected.tier}
+              onChange={(e) => setSelected((current) => current ? { ...current, tier: e.target.value as StockTier } : current)}
+              className="mb-4 w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm text-slate-900"
+            >
+              <option value="old">Current Stock</option>
+              <option value="new">Reserve Stock</option>
+            </select>
 
             <label className="mb-1 block text-sm text-slate-500">
               Quantity to Deduct

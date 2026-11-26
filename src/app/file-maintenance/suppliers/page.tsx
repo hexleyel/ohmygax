@@ -216,7 +216,7 @@ function SuppliersPageView() {
         open={saveConfirmOpen}
         title={editingId ? "Update Supplier?" : "Save Supplier?"}
         message={editingId ? "Are you sure you want to update this supplier?" : "Are you sure you want to save this supplier?"}
-        confirmLabel={editingId ? "Update Supplier" : "Save Supplier"}
+        confirmLabel={editingId ? "Update" : "Save Supplier"}
         cancelLabel="Go back"
         busy={saveBusy}
         onConfirm={confirmSaveSupplier}
@@ -433,7 +433,7 @@ function SuppliersPageView() {
                     <button
                       type="button"
                       onClick={(event) => { event.stopPropagation(); setActionError(""); setArchiveTarget(supplier); }}
-                      className="rounded-md border border-rose-200 px-2 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50"
+                      className="rounded-md border border-rose-200 px-3 py-1 text-xs font-semibold text-rose-600 transition hover:bg-rose-50"
                     >
                       Archive
                     </button>

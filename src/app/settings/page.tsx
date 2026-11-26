@@ -63,6 +63,10 @@ function SettingsPageInner() {
   const [settingsSaveSuccess, setSettingsSaveSuccess] = useState("");
   const [displayDateTime, setDisplayDateTime] = useState("");
   const [displayBuildDate, setDisplayBuildDate] = useState("");
+  const [voidPin, setVoidPin] = useState("");
+  const [voidPinConfigured, setVoidPinConfigured] = useState(false);
+  const [voidPinMessage, setVoidPinMessage] = useState("");
+  const [voidPinBusy, setVoidPinBusy] = useState(false);
 
   const isAdmin = user?.role === "admin";
 
@@ -85,6 +89,12 @@ function SettingsPageInner() {
     setSettingsDraft(safeSettings);
 
     if (isAdmin) {
+      try {
+        const pinStatus = await fetch("/api/settings/void-pin").then((response) => response.json());
+        setVoidPinConfigured(Boolean(pinStatus.configured));
+      } catch {
+        setVoidPinConfigured(false);
+      }
       try {
         setUsers(await listUsers());
       } catch (error) {
@@ -317,6 +327,31 @@ function SettingsPageInner() {
     }
   }
 
+  async function saveVoidPin() {
+    setVoidPinMessage("");
+    if (!/^\d{6}$/.test(voidPin)) {
+      setVoidPinMessage("Enter exactly 6 digits.");
+      return;
+    }
+    setVoidPinBusy(true);
+    try {
+      const response = await fetch("/api/settings/void-pin", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin: voidPin }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Could not save the PIN.");
+      setVoidPin("");
+      setVoidPinConfigured(true);
+      setVoidPinMessage("Administrator void PIN saved.");
+    } catch (error) {
+      setVoidPinMessage(error instanceof Error ? error.message : "Could not save the PIN.");
+    } finally {
+      setVoidPinBusy(false);
+    }
+  }
+
   if (forcePasswordChange) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 p-6 text-slate-900">
@@ -536,9 +571,15 @@ function SettingsPageInner() {
                     onChange={(v) => setSettingsDraft({ ...settingsDraft, vat_rate: v })}
                   />
                   <SettingField
+                    label="Default Markup (%)"
+                    value={settingsDraft.default_markup_pct}
+                    onChange={(v) => setSettingsDraft({ ...settingsDraft, default_markup_pct: v })}
+                  />
+                  <SettingField
                     label="Cylinder Exchange Fee (₱)"
                     value={settingsDraft.cylinder_exchange_fee}
                     onChange={(v) => setSettingsDraft({ ...settingsDraft, cylinder_exchange_fee: v })}
+                    currency
                   />
                   <SettingField
                     label="Bulk Discount Threshold (units)"
@@ -567,6 +608,7 @@ function SettingsPageInner() {
               </div>
               <div className="rounded-lg border border-dashed border-[#e2e8f0] p-3 text-xs text-slate-500">
                 <p className="mb-2 font-semibold uppercase text-slate-600">Current Values</p>
+                <p>DEFAULT MARKUP · {settings.default_markup_pct}%</p>
                 <p>CURRENT VAT · {settings.vat_rate}%</p>
                 <p>CYLINDER EXCHANGE FEE · ₱{settings.cylinder_exchange_fee}</p>
                 <p>
@@ -576,6 +618,18 @@ function SettingsPageInner() {
                 <p>SENIOR DISCOUNT · {settings.senior_discount_rate}%</p>
               </div>
             </div>
+          </div>
+        ) : null}
+
+        {isAdmin ? (
+          <div className="rounded-2xl border border-[#e2e8f0] bg-white p-5 lg:col-span-2">
+            <p className="text-sm font-semibold uppercase tracking-wide text-slate-600">POS Void Authorization</p>
+            <p className="mt-2 text-sm text-slate-500">Set a 6-digit administrator PIN. Cashiers must enter it before removing a cart item. {voidPinConfigured ? "A PIN is currently configured." : "No PIN is configured yet."}</p>
+            <div className="mt-3 flex max-w-lg gap-3">
+              <input type="password" inputMode="numeric" pattern="[0-9]*" maxLength={6} autoComplete="new-password" aria-label="New 6-digit administrator void PIN" placeholder="6-digit PIN" value={voidPin} onChange={(event) => setVoidPin(event.target.value.replace(/\D/g, "").slice(0, 6))} className="h-12 min-w-0 flex-1 rounded-lg border border-[#e2e8f0] px-4 text-center tracking-[0.4em]" />
+              <button type="button" disabled={voidPin.length !== 6 || voidPinBusy} onClick={saveVoidPin} className="rounded-lg bg-blue-600 px-5 py-3 text-sm font-semibold text-white disabled:opacity-50">{voidPinBusy ? "Saving…" : "Save PIN"}</button>
+            </div>
+            {voidPinMessage ? <p role="status" className="mt-2 text-sm text-slate-600">{voidPinMessage}</p> : null}
           </div>
         ) : null}
 
@@ -857,20 +911,25 @@ function SettingField({
   label,
   value,
   onChange,
+  currency = false,
 }: {
   label: string;
   value: string | undefined;
   onChange: (v: string) => void;
+  currency?: boolean;
 }) {
   return (
     <div>
       <label className="mb-1 block text-xs text-slate-500">{label}</label>
-      <input
-        type="number"
-        className="w-full rounded-lg border border-[#e2e8f0] bg-[#f1f5f9] px-3 py-2 text-sm"
-        value={value ?? ""}
-        onChange={(e) => onChange(e.target.value)}
-      />
+      <div className={currency ? "relative" : undefined}>
+        {currency ? <span aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-500">₱</span> : null}
+        <input
+          type="number"
+          className={`w-full rounded-lg border border-[#e2e8f0] bg-[#f1f5f9] py-2 pr-3 text-sm ${currency ? "pl-8" : "px-3"}`}
+          value={value ?? ""}
+          onChange={(e) => onChange(e.target.value)}
+        />
+      </div>
     </div>
   );
 }

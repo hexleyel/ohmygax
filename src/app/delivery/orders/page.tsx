@@ -32,7 +32,7 @@ type Delivery = {
   address: string;
   total_amount: number;
   customer: { name: string; phone?: string | null; email?: string | null };
-  items: { product_id: number; product: { name: string; selling_price?: number | string }; quantity: number; without_cylinder_qty?: number; cylinder_fee?: number | string }[];
+  items: { product_id: number; product: { name: string; category?: string | null; type?: string | null; is_cylinder?: boolean; selling_price?: number | string }; quantity: number; without_cylinder_qty?: number; cylinder_fee?: number | string }[];
 };
 
 type DeliveryLineInput = {
@@ -81,8 +81,8 @@ const STATUS_FILTERS = [
   { value: "all", label: "All" },
   { value: "pending", label: "Pending" },
   { value: "in_transit", label: "In Transit" },
-  { value: "completed", label: "Completed" },
   { value: "cancelled", label: "Cancelled" },
+  { value: "completed", label: "Delivered" },
 ];
 
 export default function DeliveryOrdersPage() {
@@ -93,9 +93,11 @@ export default function DeliveryOrdersPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
   const [viewingDelivery, setViewingDelivery] = useState<Delivery | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<Delivery | null>(null);
+  const [dispatchTarget, setDispatchTarget] = useState<Delivery | null>(null);
   const [completionTarget, setCompletionTarget] = useState<Delivery | null>(null);
   const [amountReceived, setAmountReceived] = useState("");
-  const [emptyCylindersReturned, setEmptyCylindersReturned] = useState("0");
+  const [emptyCylindersReturned, setEmptyCylindersReturned] = useState("");
   const [customers, setCustomers] = useState<any[]>([]);
   const [products, setProducts] = useState<any[]>([]);
   const [showForm, setShowForm] = useState(false);
@@ -115,6 +117,7 @@ export default function DeliveryOrdersPage() {
   const [gcashMobile, setGcashMobile] = useState("");
   const [gcashReference, setGcashReference] = useState("");
   const [deliveryError, setDeliveryError] = useState("");
+  const [hasOpenShift, setHasOpenShift] = useState<boolean | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [isShiftAlertOpen, setIsShiftAlertOpen] = useState(false);
   const [shiftAlertMessage, setShiftAlertMessage] = useState("");
@@ -132,15 +135,21 @@ export default function DeliveryOrdersPage() {
   const [editGcashReference, setEditGcashReference] = useState("");
   const [editError, setEditError] = useState("");
   const [editSaving, setEditSaving] = useState(false);
+  const [editConfirmOpen, setEditConfirmOpen] = useState(false);
 
   async function load() {
     setLoading(true);
     setLoadError("");
+    setHasOpenShift(null);
     try {
       const [d, c, p] = await Promise.all([listDeliveries(), listCustomers(), listProducts()]);
       setDeliveries(d);
       setCustomers(c);
       setProducts(p);
+      const cashSessionResponse = await fetch("/api/cash-sessions");
+      const cashSessionData = await cashSessionResponse.json();
+      if (!cashSessionResponse.ok) throw new Error(cashSessionData.error || "Could not verify the cash shift.");
+      setHasOpenShift(Boolean(cashSessionData.openSession));
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : "Failed to load delivery data.");
     } finally {
@@ -154,24 +163,27 @@ export default function DeliveryOrdersPage() {
   }, []);
 
   const cylinderFee = Number(settings.cylinder_exchange_fee || 150);
+  const bulkDiscountThreshold = Number(settings.bulk_discount_threshold || 5);
+  const bulkDiscountRate = Number(settings.bulk_discount_rate || 0);
   const configuredVatRate = Number(settings.vat_rate);
   const vatRate = Number.isFinite(configuredVatRate) ? configuredVatRate : 12;
 
   function isCylinderProduct(product: any) {
-    return Boolean(product?.is_cylinder) || String(product?.category ?? "").toLowerCase() === "cylinder";
+    return Boolean(product?.is_cylinder)
+      || String(product?.category ?? "").toLowerCase() === "cylinder";
+  }
+
+  function bulkDiscountFor(lines: DeliveryLineInput[]) {
+    return lines.reduce((sum, line) => {
+      const product = products.find((entry) => entry.product_id === line.product_id);
+      return sum + (isCylinderProduct(product) && line.quantity >= bulkDiscountThreshold
+        ? line.quantity * Number(product?.selling_price || 0) * bulkDiscountRate / 100
+        : 0);
+    }, 0);
   }
 
   const productFamilies = (["LPG", "Regulator", "Hose"] as const)
     .filter((family) => products.some((product) => deliveryProductFamily(product) === family));
-
-  function updateWithoutCylinder(index: number, value: number, edit = false) {
-    const updater = edit ? setEditItems : setItems;
-    updater((current: any[]) => current.map((line, i) => {
-      if (i !== index) return line;
-      const qty = Number(line.quantity) || 0;
-      return { ...line, without_cylinder_qty: Math.min(Math.max(Math.floor(value) || 0, 0), qty) };
-    }));
-  }
 
   function selectCustomer(id: string) {
     setCustomerId(id);
@@ -265,7 +277,7 @@ export default function DeliveryOrdersPage() {
         product_family: deliveryProductFamily(product) ?? "",
         variant_search: deliveryProductVariantLabel(product),
         quantity: item.quantity,
-        without_cylinder_qty: Number(item.without_cylinder_qty) || 0,
+        without_cylinder_qty: 0,
       };
     }));
     setEditPaymentMethod(delivery.payment_method === "gcash" ? "gcash" : "cod");
@@ -293,8 +305,8 @@ export default function DeliveryOrdersPage() {
     setActiveEditVariantLine(null);
   }
 
-  async function handleEditSubmit(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleEditSubmit(e?: React.FormEvent) {
+    e?.preventDefault();
     if (!editingDelivery) return;
     if (!editCustomerId || !editAddress.trim() || !editDeliveryDate || editItems.length === 0 || editItems.some((item) => item.product_id <= 0 || item.quantity <= 0)) {
       setEditError("Complete the customer, address, delivery date, and all product quantities.");
@@ -304,10 +316,14 @@ export default function DeliveryOrdersPage() {
       setEditError(!editGcashReference.trim() ? "Enter the GCash reference number from the customer's confirmation." : PH_MOBILE_HINT);
       return;
     }
+    if (e) {
+      setEditConfirmOpen(true);
+      return;
+    }
     setEditSaving(true);
     setEditError("");
     try {
-      await updateDelivery(editingDelivery.delivery_id, {
+      const updatedDelivery = await updateDelivery(editingDelivery.delivery_id, {
         customer_id: Number(editCustomerId),
         address: editAddress,
         eta: editDeliveryDate,
@@ -325,10 +341,13 @@ export default function DeliveryOrdersPage() {
           withoutCylinder: item.without_cylinder_qty > 0,
         })),
       });
+      setDeliveries((current) => current.map((delivery) => delivery.delivery_id === updatedDelivery.delivery_id ? updatedDelivery : delivery));
+      setViewingDelivery(updatedDelivery);
       setEditingDelivery(null);
-      await load();
+      setEditConfirmOpen(false);
     } catch (error) {
       setEditError(error instanceof Error ? error.message : "Failed to update delivery.");
+      setEditConfirmOpen(false);
     } finally {
       setEditSaving(false);
     }
@@ -343,7 +362,8 @@ export default function DeliveryOrdersPage() {
     return sum + (isCylinderProduct(product) ? Math.min(item.without_cylinder_qty || 0, item.quantity) * cylinderFee : 0);
   }, 0);
   const editVatAmount = calculateVatAmount(editItemsSubtotal, vatRate);
-  const editTotal = editItemsSubtotal + editCylinderFeeTotal;
+  const editBulkDiscount = bulkDiscountFor(editItems);
+  const editTotal = editItemsSubtotal + editCylinderFeeTotal - editBulkDiscount;
 
   const deliveryItemsSubtotal = items.reduce((sum, item) => {
     const product = products.find((p) => p.product_id === item.product_id);
@@ -354,11 +374,16 @@ export default function DeliveryOrdersPage() {
     return sum + (isCylinderProduct(product) ? Math.min(item.without_cylinder_qty || 0, item.quantity) * cylinderFee : 0);
   }, 0);
   const deliveryVatAmount = calculateVatAmount(deliveryItemsSubtotal, vatRate);
-  const deliveryTotal = deliveryItemsSubtotal + deliveryCylinderFeeTotal;
+  const deliveryBulkDiscount = bulkDiscountFor(items);
+  const deliveryTotal = deliveryItemsSubtotal + deliveryCylinderFeeTotal - deliveryBulkDiscount;
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setDeliveryError("");
+    if (!hasOpenShift) {
+      setDeliveryError("Cannot create delivery while the shift is closed. Please open a shift first.");
+      return;
+    }
     if (!customerId || !address.trim() || !deliveryDate || items.some((item) => item.product_id <= 0 || item.quantity <= 0)) {
       setDeliveryError("Complete the customer, address, delivery date, and all product quantities.");
       return;
@@ -434,6 +459,10 @@ export default function DeliveryOrdersPage() {
       if (action === "cancel") await cancelDelivery(id);
       const nextStatus = action === "dispatch" ? "in_transit" : action === "complete" ? "completed" : "cancelled";
       setViewingDelivery((current) => current?.delivery_id === id ? { ...current, status: nextStatus, ...(action === "complete" ? { total_amount: completionTotalDue } : {}) } : current);
+      if (action === "dispatch" || action === "cancel") {
+        setEditingDelivery((current) => current?.delivery_id === id ? null : current);
+        setEditConfirmOpen(false);
+      }
       setDeliveries((current) => current.map((delivery) => delivery.delivery_id === id ? { ...delivery, status: nextStatus, ...(action === "complete" ? { total_amount: completionTotalDue } : {}) } : delivery));
       await load();
       return true;
@@ -446,8 +475,13 @@ export default function DeliveryOrdersPage() {
     }
   }
 
-  const pending = deliveries.filter((d) => d.status === "pending").length;
-  const inTransit = deliveries.filter((d) => d.status === "in_transit").length;
+  const deliveryStatusCounts: Record<string, number> = {
+    all: deliveries.length,
+    pending: deliveries.filter((delivery) => delivery.status === "pending").length,
+    in_transit: deliveries.filter((delivery) => delivery.status === "in_transit").length,
+    cancelled: deliveries.filter((delivery) => delivery.status === "cancelled").length,
+    completed: deliveries.filter((delivery) => delivery.status === "completed").length,
+  };
   const normalizedSearch = searchQuery.trim().toLowerCase();
   const visibleDeliveries = deliveries.filter((delivery) => {
     const matchesStatus = statusFilter === "all" || delivery.status === statusFilter;
@@ -458,7 +492,7 @@ export default function DeliveryOrdersPage() {
       delivery.address,
     ].filter(Boolean).join(" ").toLowerCase();
     return matchesStatus && (!normalizedSearch || searchable.includes(normalizedSearch));
-  });
+  }).sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime() || b.delivery_id - a.delivery_id);
   const ordersPerPage = 5;
   const totalPages = Math.max(1, Math.ceil(visibleDeliveries.length / ordersPerPage));
   const page = Math.min(currentPage, totalPages);
@@ -469,13 +503,36 @@ export default function DeliveryOrdersPage() {
     const product = products.find((entry) => entry.product_id === item.product_id) || item.product;
     return sum + (isCylinderProduct(product) ? item.quantity : 0);
   }, 0) || 0;
+  const completionHasCylinders = completionCylinderCount > 0;
   const completionReturnedCount = Math.max(0, Math.floor(Number(emptyCylindersReturned) || 0));
+  const completionReturnError = completionHasCylinders && Number(emptyCylindersReturned) > completionCylinderCount
+    ? `Returned cylinders cannot exceed ordered quantity (${completionCylinderCount})`
+    : "";
   const completionSubtotal = completionTarget?.items.reduce((sum, item) => sum + Number(item.product.selling_price || 0) * item.quantity, 0) || 0;
+  const completionLines = (completionTarget?.items || []).map((item) => ({ product_id: item.product_id, quantity: item.quantity, product_search: "", product_family: "", variant_search: "", without_cylinder_qty: 0 }));
+  const completionBulkDiscount = bulkDiscountFor(completionLines);
   const completionCylinderFee = Math.max(0, completionCylinderCount - completionReturnedCount) * cylinderFee;
-  const completionTotalDue = completionSubtotal + completionCylinderFee;
+  const completionTotalDue = completionSubtotal + completionCylinderFee - completionBulkDiscount;
   const completionPayment = Number(amountReceived) || 0;
   const completionChange = Math.max(0, completionPayment - completionTotalDue);
   const completionShort = Math.max(0, completionTotalDue - completionPayment);
+
+  async function confirmCancel() {
+    if (!cancelTarget || cancelTarget.status !== "pending") return;
+    const currentDelivery = deliveries.find((delivery) => delivery.delivery_id === cancelTarget.delivery_id);
+    if (currentDelivery && currentDelivery.status !== "pending") {
+      setCancelTarget(null);
+      return;
+    }
+    const cancelled = await handleAction(cancelTarget.delivery_id, "cancel");
+    if (cancelled) setCancelTarget(null);
+  }
+
+  async function confirmDispatch() {
+    if (!dispatchTarget || dispatchTarget.status !== "pending") return;
+    const dispatched = await handleAction(dispatchTarget.delivery_id, "dispatch");
+    if (dispatched) setDispatchTarget(null);
+  }
 
   useEffect(() => {
     if (currentPage > totalPages) setCurrentPage(totalPages);
@@ -487,11 +544,25 @@ export default function DeliveryOrdersPage() {
         <div>
           <p className="text-sm uppercase tracking-[0.3em] text-blue-600">Delivery</p>
           <h1 className="text-3xl font-semibold uppercase">Delivery Orders</h1>
-          <p className="mt-1 text-sm text-slate-500">
-            {pending} PENDING · {inTransit} IN TRANSIT
-          </p>
+          {!showForm ? <div className="mt-3 flex flex-wrap items-center gap-2">
+            {STATUS_FILTERS.map(({ value, label }) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={statusFilter === value}
+                onClick={() => { setStatusFilter(value); setCurrentPage(1); }}
+                className={`rounded-full border px-3 py-1 text-xs font-semibold uppercase transition ${statusFilter === value ? "border-blue-600 bg-blue-600/10 text-blue-700" : "border-[#e2e8f0] text-slate-500 hover:border-blue-600"}`}
+              >
+                {label}
+                <span className="ml-1.5 inline-flex min-w-5 items-center justify-center rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold leading-none text-slate-600">
+                  {deliveryStatusCounts[value]}
+                </span>
+              </button>
+            ))}
+          </div> : null}
         </div>
         <div className="flex flex-wrap items-center gap-2">
+        {!showForm ? <>
         <label className="sr-only" htmlFor="delivery-search">Search delivery orders</label>
         <input
           id="delivery-search"
@@ -501,18 +572,10 @@ export default function DeliveryOrdersPage() {
           placeholder="Search deliveries..."
           className="rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm text-slate-700 placeholder:text-slate-400"
         />
-        <label className="sr-only" htmlFor="delivery-status-filter">Filter deliveries by status</label>
-        <select
-          id="delivery-status-filter"
-          value={statusFilter}
-          onChange={(event) => { setStatusFilter(event.target.value); setCurrentPage(1); }}
-          className="rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm text-slate-700"
-        >
-          {STATUS_FILTERS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-        </select>
+        </> : null}
         <button
           type="button"
-          onClick={() => setShowForm((v) => !v)}
+          onClick={() => { setDeliveryError(""); setShowForm((v) => !v); }}
           className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700"
         >
           {showForm ? "Close" : "New Delivery"}
@@ -577,47 +640,6 @@ export default function DeliveryOrdersPage() {
             </label>
           </div>
 
-          <div className="mb-3">
-            <p className="mb-2 text-sm text-slate-500">Mode of payment</p>
-            <div className="flex gap-2">
-              {(["cod", "gcash"] as const).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() => setPaymentMethod(m)}
-                  className={`rounded-lg border px-4 py-2 text-sm font-semibold transition ${
-                    paymentMethod === m
-                      ? "border-blue-600 bg-blue-600/15 text-blue-700"
-                      : "border-[#e2e8f0] text-slate-500"
-                  }`}
-                >
-                  {m === "cod" ? "COD" : "GCash"}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {paymentMethod === "gcash" ? (
-            <div className="mb-3 grid gap-3 rounded-lg border border-[#e2e8f0] bg-slate-50 p-3 sm:grid-cols-2">
-              <label className="block">
-                <span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">GCash Mobile Number</span>
-                <input inputMode="numeric" required placeholder="09XX XXX XXXX" value={gcashMobile} onChange={(event) => { setGcashMobile(event.target.value); setDeliveryError(""); }} className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm" />
-              </label>
-              <label className="block">
-                <span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Reference Number</span>
-                <input required placeholder="From the customer confirmation" value={gcashReference} onChange={(event) => { setGcashReference(event.target.value); setDeliveryError(""); }} className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm" />
-              </label>
-            </div>
-          ) : null}
-
-          <textarea
-            className="mb-3 w-full rounded-lg border border-[#e2e8f0] bg-[#f1f5f9] px-3 py-2"
-            placeholder="Delivery notes (landmark, preferred time, instructions…)"
-            rows={2}
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-          />
-
           <DeliveryLineEntryTable
             mode="create"
             lines={items}
@@ -631,10 +653,7 @@ export default function DeliveryOrdersPage() {
             onProductFamilySelect={(index, family) => selectProductFamily(index, family)}
             onVariantSearch={(index, search) => searchItemVariant(index, search)}
             onVariantSelect={(index, productId) => selectProduct(index, productId)}
-            onQuantityChange={(index, quantity) => setItems((current) => current.map((line, i) => i === index
-              ? { ...line, quantity, without_cylinder_qty: Math.min(line.without_cylinder_qty, quantity || 0) }
-              : line))}
-            onCylinderCountChange={(index, count) => updateWithoutCylinder(index, count)}
+            onQuantityChange={(index, quantity) => setItems((current) => current.map((line, i) => i === index ? { ...line, quantity } : line))}
             onRemove={removeItemLine}
           />
           {duplicateWarning ? (
@@ -650,7 +669,53 @@ export default function DeliveryOrdersPage() {
             + Add line
           </button>
 
+          <div className="mb-4 rounded-xl border border-[#e2e8f0] bg-slate-50/70 p-4">
+            <div className="mb-4">
+              <p className="mb-2 text-sm font-medium text-slate-700">Mode of payment</p>
+              <div className="flex gap-2">
+                {(["cod", "gcash"] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setPaymentMethod(m)}
+                    className={`rounded-lg border px-4 py-2 text-sm font-semibold transition ${
+                      paymentMethod === m
+                        ? "border-blue-600 bg-blue-600/15 text-blue-700"
+                        : "border-[#e2e8f0] bg-white text-slate-500"
+                    }`}
+                  >
+                    {m === "cod" ? "COD" : "GCash"}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {paymentMethod === "gcash" ? (
+              <div className="mb-4 grid gap-3 rounded-lg border border-[#e2e8f0] bg-white p-3 sm:grid-cols-2">
+                <label className="block">
+                  <span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">GCash Mobile Number</span>
+                  <input inputMode="numeric" required placeholder="09XX XXX XXXX" value={gcashMobile} onChange={(event) => { setGcashMobile(event.target.value); setDeliveryError(""); }} className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm" />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Reference Number</span>
+                  <input required placeholder="From the customer confirmation" value={gcashReference} onChange={(event) => { setGcashReference(event.target.value); setDeliveryError(""); }} className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm" />
+                </label>
+              </div>
+            ) : null}
+
+            <label className="block">
+              <span className="mb-1 block text-sm font-medium text-slate-700">Delivery notes</span>
+              <textarea
+                className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm"
+                placeholder="Landmark, preferred time, or delivery instructions…"
+                rows={2}
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+              />
+            </label>
+          </div>
           <div className="mb-2 flex justify-end gap-8 text-sm text-slate-500"><span>Items subtotal</span><span className="w-28 text-right tabular-nums">{formatPeso(deliveryItemsSubtotal)}</span></div>
+          {deliveryBulkDiscount > 0 ? <div className="mb-2 flex justify-end gap-8 text-sm text-emerald-700"><span>Bulk Discount</span><span className="w-28 text-right tabular-nums">-{formatPeso(deliveryBulkDiscount)}</span></div> : null}
           <div className="mb-2 flex justify-end gap-8 text-sm text-slate-500"><span>VAT Breakdown ({vatRate}%)</span><span className="w-28 text-right tabular-nums">{formatPeso(deliveryVatAmount)}</span></div>
           {deliveryCylinderFeeTotal > 0 ? <div className="mb-2 flex justify-end gap-8 text-sm text-slate-500"><span>Cylinder exchange/deposit fee</span><span className="w-28 text-right tabular-nums">{formatPeso(deliveryCylinderFeeTotal)}</span></div> : null}
           {deliveryError ? <p role="alert" className="mb-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{deliveryError}</p> : null}
@@ -659,13 +724,21 @@ export default function DeliveryOrdersPage() {
             <span className="tabular-nums">₱{deliveryTotal.toFixed(2)}</span>
           </div>
 
-          <button className="block rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white transition hover:bg-blue-700">
-            Create Delivery
+          {hasOpenShift === false ? (
+            <p role="alert" className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
+              Cannot create delivery while the shift is closed. Please open a shift first.
+            </p>
+          ) : null}
+          <button
+            disabled={!hasOpenShift || saving}
+            className="block rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {hasOpenShift === null ? "Checking shift…" : "Create Delivery"}
           </button>
         </form>
       ) : null}
 
-      {editingDelivery ? (
+      {editingDelivery && !viewingDelivery ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/50 p-4">
           <form
             role="dialog"
@@ -746,10 +819,7 @@ export default function DeliveryOrdersPage() {
               onProductFamilySelect={(index, family) => selectProductFamily(index, family, true)}
               onVariantSearch={(index, search) => searchItemVariant(index, search, true)}
               onVariantSelect={(index, productId) => selectEditProduct(index, productId)}
-              onQuantityChange={(index, quantity) => setEditItems((current) => current.map((line, i) => i === index
-                ? { ...line, quantity, without_cylinder_qty: Math.min(line.without_cylinder_qty, quantity || 0) }
-                : line))}
-              onCylinderCountChange={(index, count) => updateWithoutCylinder(index, count, true)}
+              onQuantityChange={(index, quantity) => setEditItems((current) => current.map((line, i) => i === index ? { ...line, quantity, without_cylinder_qty: 0 } : line))}
               onRemove={(index) => setEditItems((current) => current.length === 1
                 ? [emptyDeliveryLine()]
                 : current.filter((_, i) => i !== index))}
@@ -774,6 +844,7 @@ export default function DeliveryOrdersPage() {
             </label>
 
             <div className="mb-2 flex justify-end gap-8 text-sm text-slate-500"><span>Items subtotal</span><span className="w-28 text-right tabular-nums">{formatPeso(editItemsSubtotal)}</span></div>
+            {editBulkDiscount > 0 ? <div className="mb-2 flex justify-end gap-8 text-sm text-emerald-700"><span>Bulk Discount</span><span className="w-28 text-right tabular-nums">-{formatPeso(editBulkDiscount)}</span></div> : null}
             <div className="mb-2 flex justify-end gap-8 text-sm text-slate-500"><span>VAT Breakdown ({vatRate}%)</span><span className="w-28 text-right tabular-nums">{formatPeso(editVatAmount)}</span></div>
             {editCylinderFeeTotal > 0 ? <div className="mb-2 flex justify-end gap-8 text-sm text-slate-500"><span>Cylinder exchange/deposit fee</span><span className="w-28 text-right tabular-nums">{formatPeso(editCylinderFeeTotal)}</span></div> : null}
             <div className="mb-4 flex justify-end border-t border-[#e2e8f0] pt-3 text-base font-semibold">
@@ -827,14 +898,13 @@ export default function DeliveryOrdersPage() {
               <h3 className="px-4 pt-4 text-xs font-semibold uppercase tracking-wide text-slate-500">Order Line Items</h3>
               <div className="mt-3 overflow-x-auto">
                 <table className="w-full min-w-[520px] text-left text-sm">
-                  <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="px-4 py-2">Product</th><th className="px-4 py-2 text-right">Qty</th><th className="px-4 py-2 text-right">Without Cylinder</th><th className="px-4 py-2 text-right">Unit Price</th></tr></thead>
+                  <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="px-4 py-2">Product</th><th className="px-4 py-2 text-right">Qty</th><th className="px-4 py-2 text-right">Unit Price</th></tr></thead>
                   <tbody className="divide-y divide-slate-100">
                     {items.filter((item) => item.product_id > 0).map((item, index) => {
                       const product = products.find((p) => p.product_id === item.product_id);
                       return <tr key={`${item.product_id}-${index}`}>
                         <td className="px-4 py-3 font-medium text-slate-900">{product?.name || "Product"}</td>
                         <td className="px-4 py-3 text-right tabular-nums">{item.quantity}</td>
-                        <td className="px-4 py-3 text-right tabular-nums">{isCylinderProduct(product) ? item.without_cylinder_qty || 0 : "—"}</td>
                         <td className="px-4 py-3 text-right tabular-nums">{formatPeso(product?.selling_price || 0)}</td>
                       </tr>;
                     })}
@@ -846,6 +916,7 @@ export default function DeliveryOrdersPage() {
               <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Financial Summary</h3>
               <dl className="mt-3 space-y-2 text-sm">
                 <ReviewAmount label="Subtotal" value={deliveryItemsSubtotal} />
+                {deliveryBulkDiscount > 0 ? <ReviewAmount label="Bulk Discount" value={-deliveryBulkDiscount} /> : null}
                 <ReviewAmount label={`VAT Breakdown (${vatRate}%)`} value={deliveryVatAmount} />
                 {deliveryCylinderFeeTotal > 0 ? <ReviewAmount label="Cylinder Exchange/Deposit Fee" value={deliveryCylinderFeeTotal} /> : null}
                 <div className="flex justify-between border-t border-blue-200 pt-3 text-base font-semibold text-slate-900"><dt>Total Amount Due</dt><dd className="tabular-nums">{formatPeso(deliveryTotal)}</dd></div>
@@ -860,32 +931,80 @@ export default function DeliveryOrdersPage() {
         onCancel={() => setConfirmOpen(false)}
       />
 
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-        {paginatedDeliveries.map((delivery) => (
-          <button
-            key={delivery.delivery_id}
-            type="button"
-            onClick={() => setViewingDelivery(delivery)}
-            aria-label={`Delivery ${delivery.reference_no || `number ${delivery.delivery_id}`}, ${delivery.status.replaceAll("_", " ")}, customer ${delivery.customer.name}`}
-            className="rounded-2xl border border-[#e2e8f0] bg-white p-5 text-left transition hover:border-blue-400 hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <p className="font-semibold text-slate-900">
-                {delivery.reference_no || `#${delivery.delivery_id}`}
-              </p>
-              <span
-                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${STATUS_STYLES[delivery.status] || "bg-slate-100 text-slate-600"}`}
-              >
-                {delivery.status.replaceAll("_", " ")}
-              </span>
-            </div>
-            <p className="mt-3 truncate font-medium text-slate-900">{delivery.customer.name}</p>
-          </button>
-        ))}
+      <ConfirmDialog
+        open={Boolean(dispatchTarget)}
+        title="Confirm dispatch?"
+        message={dispatchTarget ? `Are you sure you want to dispatch delivery order ${dispatchTarget.reference_no || `DR-${dispatchTarget.delivery_id}`}?` : null}
+        confirmLabel="Confirm Dispatch"
+        cancelLabel="Cancel"
+        busy={dispatchTarget ? busyId === dispatchTarget.delivery_id : false}
+        onConfirm={confirmDispatch}
+        onCancel={() => setDispatchTarget(null)}
+      />
+
+      <ConfirmDialog
+        open={editConfirmOpen}
+        title="Confirm delivery changes?"
+        message={editingDelivery ? `Are you sure you want to save changes to delivery order ${editingDelivery.reference_no || `DR-${editingDelivery.delivery_id}`}?` : null}
+        confirmLabel="Save Changes"
+        cancelLabel="Keep Editing"
+        busy={editSaving}
+        onConfirm={() => void handleEditSubmit()}
+        onCancel={() => setEditConfirmOpen(false)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(cancelTarget)}
+        title="Cancel this delivery?"
+        message={cancelTarget ? `Cancel ${cancelTarget.reference_no || `delivery #${cancelTarget.delivery_id}`} for ${cancelTarget.customer.name}? Pending deliveries can be cancelled before dispatch.` : null}
+        confirmLabel="Cancel Delivery"
+        cancelLabel="Keep Delivery"
+        tone="danger"
+        busy={cancelTarget ? busyId === cancelTarget.delivery_id : false}
+        onConfirm={confirmCancel}
+        onCancel={() => setCancelTarget(null)}
+      />
+
+      {!showForm ? <>
+      <div className="overflow-x-auto rounded-2xl border border-[#e2e8f0] bg-white">
+        <table className="min-w-full text-left text-sm">
+          <thead className="bg-[#f1f5f9] text-xs uppercase tracking-wide text-slate-500">
+            <tr>
+              <th className="px-4 py-3">Delivery #</th>
+              <th className="px-4 py-3">Customer Name</th>
+              <th className="px-4 py-3">Delivery Location</th>
+              <th className="px-4 py-3">Delivery Date</th>
+              <th className="px-4 py-3">Status</th>
+              <th className="px-4 py-3 text-right">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {paginatedDeliveries.length === 0 ? (
+              <tr><td colSpan={6} className="px-4 py-8 text-center text-slate-500">No delivery orders match this status.</td></tr>
+            ) : paginatedDeliveries.map((delivery) => (
+              <tr key={delivery.delivery_id} className="border-t border-[#e2e8f0]">
+                <td className="whitespace-nowrap px-4 py-3 font-mono font-medium text-slate-900">{delivery.reference_no || `DR-${delivery.delivery_id}`}</td>
+                <td className="px-4 py-3 font-medium text-slate-900">{delivery.customer.name}</td>
+                <td className="px-4 py-3 text-slate-700">{delivery.address || "—"}</td>
+                <td className="whitespace-nowrap px-4 py-3 text-slate-700">{delivery.eta ? new Date(`${delivery.eta.slice(0, 10)}T00:00:00`).toLocaleDateString() : "—"}</td>
+                <td className="px-4 py-3">
+                  <span className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${STATUS_STYLES[delivery.status] || "bg-slate-100 text-slate-600"}`}>
+                    {delivery.status.replaceAll("_", " ")}
+                  </span>
+                </td>
+                <td className="px-4 py-3">
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <button type="button" onClick={() => { setEditingDelivery(null); setViewingDelivery(delivery); }} className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">View</button>
+                    {delivery.status === "pending" ? <>
+                      <button type="button" disabled={busyId === delivery.delivery_id} onClick={() => setDispatchTarget(delivery)} className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50">{busyId === delivery.delivery_id ? "Dispatching…" : "Dispatch"}</button>
+                    </> : null}
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
-      {visibleDeliveries.length === 0 ? (
-        <div className="mt-4 rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center text-sm text-slate-500">No delivery orders match this status.</div>
-      ) : null}
       <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4">
         <p className="text-xs text-slate-500">
           {visibleDeliveries.length === 0
@@ -916,8 +1035,9 @@ export default function DeliveryOrdersPage() {
           >Next</button>
         </nav>
       </div>
+      </> : null}
       {viewingDelivery ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3 sm:p-6" onMouseDown={(event) => { if (event.target === event.currentTarget) setViewingDelivery(null); }}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3 sm:p-6" onMouseDown={(event) => { if (event.target === event.currentTarget) { setViewingDelivery(null); setEditingDelivery(null); setEditConfirmOpen(false); } }}>
           <section role="dialog" aria-modal="true" aria-labelledby="delivery-details-title" className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white shadow-2xl">
             <div className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-slate-200 bg-white px-5 py-4 sm:px-6">
               <div>
@@ -930,16 +1050,6 @@ export default function DeliveryOrdersPage() {
                 <p className="mt-1 text-xs text-slate-500">{new Date(viewingDelivery.created_at).toLocaleString()}</p>
               </div>
               <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
-                {viewingDelivery.status === "pending" ? (
-                  <button
-                    type="button"
-                    disabled={busyId === viewingDelivery.delivery_id}
-                    onClick={() => void handleAction(viewingDelivery.delivery_id, "dispatch")}
-                    className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-wait disabled:opacity-60"
-                  >
-                    {busyId === viewingDelivery.delivery_id ? "Dispatching..." : "Dispatch"}
-                  </button>
-                ) : null}
                 {viewingDelivery.status === "in_transit" ? (
                   <button
                     type="button"
@@ -947,16 +1057,58 @@ export default function DeliveryOrdersPage() {
                     onClick={() => {
                       setCompletionTarget(viewingDelivery);
                       setAmountReceived(viewingDelivery.payment_method === "gcash" ? Number(viewingDelivery.total_amount).toFixed(2) : "");
-                      setEmptyCylindersReturned("0");
+                      setEmptyCylindersReturned("");
                     }}
                     className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-wait disabled:opacity-60"
                   >
-                    {busyId === viewingDelivery.delivery_id ? "Completing..." : "Delivered"}
+                    {busyId === viewingDelivery.delivery_id ? "Completing..." : "Complete Delivery"}
                   </button>
                 ) : null}
-                <button type="button" aria-label="Close delivery details" onClick={() => setViewingDelivery(null)} className="rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-600 hover:bg-slate-50">Close</button>
+                <button type="button" aria-label="Close delivery details" onClick={() => { setViewingDelivery(null); setEditingDelivery(null); setEditConfirmOpen(false); }} className="flex h-9 w-9 items-center justify-center rounded-full text-xl text-slate-500 transition hover:bg-slate-100 hover:text-slate-900">✕</button>
               </div>
             </div>
+            {editingDelivery?.delivery_id === viewingDelivery.delivery_id ? (
+              <form id="edit-pending-delivery" onSubmit={handleEditSubmit} className="space-y-5 p-5 sm:p-6">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="flex flex-col gap-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Customer
+                    <select required className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-normal normal-case text-slate-900" value={editCustomerId} onChange={(event) => setEditCustomerId(event.target.value)}>
+                      <option value="">Select customer</option>
+                      {customers.map((customer) => <option key={customer.customer_id} value={customer.customer_id}>{customer.name}</option>)}
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Delivery Location
+                    <input required className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal normal-case text-slate-900" value={editAddress} onChange={(event) => setEditAddress(event.target.value)} />
+                  </label>
+                  <label className="flex flex-col gap-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Delivery Date
+                    <input type="date" required className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal normal-case text-slate-900" value={editDeliveryDate} onChange={(event) => setEditDeliveryDate(event.target.value)} />
+                  </label>
+                </div>
+                <section>
+                  <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Ordered Items</h3>
+                  <DeliveryLineEntryTable
+                    mode="edit"
+                    lines={editItems}
+                    products={products}
+                    productFamilies={productFamilies}
+                    activeProductLine={activeEditProductLine}
+                    activeVariantLine={activeEditVariantLine}
+                    onProductSearch={(index, search) => searchItemProduct(index, search, true)}
+                    onProductFocus={setActiveEditProductLine}
+                    onVariantFocus={setActiveEditVariantLine}
+                    onProductFamilySelect={(index, family) => selectProductFamily(index, family, true)}
+                    onVariantSearch={(index, search) => searchItemVariant(index, search, true)}
+                    onVariantSelect={(index, productId) => selectEditProduct(index, productId)}
+                    onQuantityChange={(index, quantity) => setEditItems((current) => current.map((line, i) => i === index ? { ...line, quantity, without_cylinder_qty: 0 } : line))}
+                    onRemove={(index) => setEditItems((current) => current.length === 1 ? [emptyDeliveryLine()] : current.filter((_, i) => i !== index))}
+                  />
+                  <button type="button" onClick={() => setEditItems((current) => [...current, emptyDeliveryLine()])} className="mt-2 text-xs font-semibold text-blue-700">+ Add line</button>
+                </section>
+                <label className="block text-xs font-semibold uppercase tracking-wide text-slate-500">Notes
+                  <textarea rows={2} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal normal-case text-slate-900" value={editNotes} onChange={(event) => setEditNotes(event.target.value)} />
+                </label>
+                {editError ? <p role="alert" className="text-sm text-red-600">{editError}</p> : null}
+              </form>
+            ) : (
             <div className="space-y-5 p-5 sm:p-6">
               <section>
                 <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Customer &amp; Shipping</h3>
@@ -998,7 +1150,7 @@ export default function DeliveryOrdersPage() {
                     <tbody className="divide-y divide-slate-100">
                       {viewingDelivery.items.map((item, index) => {
                         const unitPrice = Number(item.product.selling_price || 0);
-                        return <tr key={`${item.product_id}-${index}`}><td className="px-4 py-3 font-medium">{item.product.name}{Number(item.without_cylinder_qty) > 0 ? <span className="block text-xs font-normal text-slate-500">{item.without_cylinder_qty} without cylinder</span> : null}</td><td className="px-4 py-3 text-right tabular-nums">{item.quantity}</td><td className="px-4 py-3 text-right tabular-nums">{formatPeso(unitPrice)}</td><td className="px-4 py-3 text-right tabular-nums">{formatPeso(Number(item.cylinder_fee || 0))}</td><td className="px-4 py-3 text-right tabular-nums">{formatPeso(unitPrice * item.quantity)}</td></tr>;
+                        return <tr key={`${item.product_id}-${index}`}><td className="px-4 py-3 font-medium">{item.product.name}</td><td className="px-4 py-3 text-right tabular-nums">{item.quantity}</td><td className="px-4 py-3 text-right tabular-nums">{formatPeso(unitPrice)}</td><td className="px-4 py-3 text-right tabular-nums">{formatPeso(Number(item.cylinder_fee || 0))}</td><td className="px-4 py-3 text-right tabular-nums">{formatPeso(unitPrice * item.quantity)}</td></tr>;
                       })}
                     </tbody>
                     <tfoot className="border-t border-slate-200">
@@ -1029,6 +1181,21 @@ export default function DeliveryOrdersPage() {
                 <p className="min-h-16 rounded-xl bg-slate-50 p-4 text-sm text-slate-700">{viewingDelivery.notes?.trim() || "No delivery notes."}</p>
               </section>
             </div>
+            )}
+            {viewingDelivery.status === "pending" ? (
+              <footer className="flex items-center justify-end gap-3 border-t border-slate-200 px-5 py-4 sm:px-6">
+                <div className="flex gap-2">
+                  {!editingDelivery ? <button type="button" onClick={() => openEditDelivery(viewingDelivery)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">Edit</button> : null}
+                  <button type="button" disabled={busyId === viewingDelivery.delivery_id} onClick={() => setCancelTarget(viewingDelivery)} className="rounded-lg border border-red-200 px-4 py-2 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50">Cancel Order</button>
+                </div>
+                {editingDelivery?.delivery_id === viewingDelivery.delivery_id ? (
+                  <div className="flex gap-2">
+                    <button type="button" disabled={editSaving} onClick={() => { setEditingDelivery(null); setEditError(""); setEditConfirmOpen(false); }} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">Discard Changes</button>
+                    <button type="submit" form="edit-pending-delivery" disabled={editSaving} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50">{editSaving ? "Saving…" : "Save Changes"}</button>
+                  </div>
+                ) : null}
+              </footer>
+            ) : null}
           </section>
         </div>
       ) : null}
@@ -1071,14 +1238,28 @@ export default function DeliveryOrdersPage() {
                     <span className="tabular-nums">{formatPeso(completionShort > 0 ? completionShort : completionChange)}</span>
                   </div>
                 </label>
-                <label className="block text-sm font-medium text-slate-700">Number of Empty Cylinders Returned <span className="text-red-600">*</span>
-                  <input type="number" min="0" max={completionCylinderCount} step="1" inputMode="numeric" value={emptyCylindersReturned} onChange={(event) => setEmptyCylindersReturned(event.target.value)} className="mt-1 h-12 w-full rounded-lg border border-slate-300 px-3 text-base outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
+                <label className="block text-sm font-medium text-slate-700">Number of Empty Cylinders Returned{completionHasCylinders ? <span className="text-red-600"> *</span> : null}
+                  <input
+                    type="number"
+                    min="0"
+                    max={completionCylinderCount}
+                    step="1"
+                    inputMode="numeric"
+                    required={completionHasCylinders}
+                    value={emptyCylindersReturned}
+                    onChange={(event) => setEmptyCylindersReturned(event.target.value)}
+                    disabled={!completionHasCylinders}
+                    aria-invalid={Boolean(completionReturnError)}
+                    className={`mt-1 h-12 w-full rounded-lg border border-slate-300 px-3 text-base outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-500 ${!completionHasCylinders ? "bg-slate-100" : ""}`}
+                  />
+                  {completionReturnError ? <span role="alert" className="mt-1 block text-xs font-medium text-red-600">{completionReturnError}</span> : null}
                 </label>
               </div>
               <div className="flex flex-col-reverse justify-end gap-2 border-t border-slate-100 pt-4 sm:flex-row">
                 <button type="button" disabled={busyId === completionTarget.delivery_id} onClick={() => setCompletionTarget(null)} className="h-12 rounded-lg border border-slate-300 px-5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">Cancel</button>
-                <button type="button" disabled={busyId === completionTarget.delivery_id || amountReceived === "" || !Number.isFinite(Number(amountReceived)) || Number(amountReceived) < completionTotalDue || !Number.isInteger(Number(emptyCylindersReturned)) || Number(emptyCylindersReturned) < 0 || Number(emptyCylindersReturned) > completionCylinderCount} onClick={async () => {
-                  const completed = await handleAction(completionTarget.delivery_id, "complete", { amount_received: Number(amountReceived), empty_cylinders_returned: Number(emptyCylindersReturned) });
+                <button type="button" disabled={busyId === completionTarget.delivery_id || amountReceived === "" || !Number.isFinite(Number(amountReceived)) || Number(amountReceived) < completionTotalDue || (completionHasCylinders && (emptyCylindersReturned === "" || !Number.isInteger(Number(emptyCylindersReturned)) || Number(emptyCylindersReturned) < 0 || Number(emptyCylindersReturned) > completionCylinderCount))} onClick={async () => {
+                  if (completionReturnError) return;
+                  const completed = await handleAction(completionTarget.delivery_id, "complete", { amount_received: Number(amountReceived), empty_cylinders_returned: completionHasCylinders ? Number(emptyCylindersReturned) : 0 });
                   if (completed) setCompletionTarget(null);
                 }} className="h-12 rounded-lg bg-emerald-600 px-5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">{busyId === completionTarget.delivery_id ? "Completing..." : "Confirm Completion"}</button>
               </div>
@@ -1151,7 +1332,6 @@ function DeliveryLineEntryTable({
   onVariantSearch,
   onVariantSelect,
   onQuantityChange,
-  onCylinderCountChange,
   onRemove,
 }: {
   mode: "create" | "edit";
@@ -1167,7 +1347,6 @@ function DeliveryLineEntryTable({
   onVariantSearch: (index: number, search: string) => void;
   onVariantSelect: (index: number, productId: number) => void;
   onQuantityChange: (index: number, quantity: number) => void;
-  onCylinderCountChange: (index: number, count: number) => void;
   onRemove: (index: number) => void;
 }) {
   const [dropdownPosition, setDropdownPosition] = useState<{ left: number; top: number; width: number; maxHeight: number } | null>(null);
@@ -1205,14 +1384,13 @@ function DeliveryLineEntryTable({
 
   return (
     <div className="mb-3 overflow-x-auto rounded-lg border border-[#e2e8f0]">
-      <table className="w-full min-w-[1180px] table-fixed text-sm">
+      <table className="w-full min-w-[1000px] table-fixed text-sm">
         <colgroup>
           <col style={{ width: 260 }} />
           <col style={{ width: 140 }} />
           <col style={{ width: 130 }} />
           <col style={{ width: 110 }} />
           <col style={{ width: 150 }} />
-          <col style={{ width: 180 }} />
           <col style={{ width: 150 }} />
           <col style={{ width: 60 }} />
         </colgroup>
@@ -1223,7 +1401,6 @@ function DeliveryLineEntryTable({
             <th className="px-3 py-3 text-left">UOM / Size</th>
             <th className="px-3 py-3 text-right">Quantity</th>
             <th className="px-3 py-3 text-right">Unit Price (₱)</th>
-            <th className="px-3 py-3 text-right">Without Cylinder</th>
             <th className="px-3 py-3 text-right">Subtotal</th>
             <th className="px-3 py-3 text-center">Action</th>
           </tr>
@@ -1232,7 +1409,6 @@ function DeliveryLineEntryTable({
           {lines.map((line, index) => {
             const product = products.find((candidate) => candidate.product_id === line.product_id);
             const unitPrice = Number(product?.selling_price || 0);
-            const cylinder = Boolean(product?.is_cylinder) || String(product?.category ?? "").toLowerCase() === "cylinder";
             const size = String(product?.name ?? "").match(/\d+(?:\.\d+)?\s*(?:kg|g|ml|l|m)\b/i)?.[0]?.replace(/\s+/g, "");
             const uomSize = product ? size || product.uom || "—" : "";
 
@@ -1303,23 +1479,6 @@ function DeliveryLineEntryTable({
                     value={product ? unitPrice.toFixed(2) : ""}
                     className="w-full rounded-lg border border-[#e2e8f0] bg-slate-50 px-2 py-2 text-right tabular-nums text-slate-600"
                   />
-                </td>
-                <td className="px-3 py-2">
-                  {cylinder ? (
-                    <div className="flex items-center gap-1">
-                      <input
-                        type="number"
-                        min={0}
-                        max={line.quantity}
-                        step={1}
-                        aria-label="Empty cylinders not returned"
-                        value={line.without_cylinder_qty || ""}
-                        onChange={(event) => onCylinderCountChange(index, Number(event.target.value))}
-                        className="no-spinner w-full min-w-0 rounded-lg border border-[#e2e8f0] bg-white px-2 py-2 text-right tabular-nums"
-                      />
-                      <span className="shrink-0 text-[10px] text-slate-400">/{line.quantity || 0}</span>
-                    </div>
-                  ) : <span className="block text-right text-slate-400">—</span>}
                 </td>
                 <td className="px-3 py-2 text-right font-medium tabular-nums">
                   {product ? formatPeso(unitPrice * line.quantity) : "—"}

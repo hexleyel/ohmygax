@@ -142,17 +142,17 @@ function ReportsPageView() {
             type="text"
             value={query}
             onChange={(e) => { setQuery(e.target.value); setTablePage(1); }}
-            placeholder="Search product code, product, TXN #, customer…"
+            placeholder="Search product code, product, Receipt #"
             className="w-64 rounded-lg border border-[#e2e8f0] bg-[#ffffff] px-3 py-2 text-sm"
           />
-          {tab === "Sales" ? (
+          {tab !== "Annual" ? (
             <>
               <label className="flex items-center gap-2 text-xs text-slate-500">
                 Start Date
                 <input
                   type="date"
                   value={from}
-                  onChange={(e) => { setFrom(e.target.value); setTablePage(1); }}
+                  onChange={(e) => { setFrom(e.target.value); setTablePage(1); void load(e.target.value, to); }}
                   className="rounded-lg border border-[#e2e8f0] bg-[#ffffff] px-3 py-2 text-sm text-slate-700"
                 />
               </label>
@@ -161,17 +161,10 @@ function ReportsPageView() {
                 <input
                   type="date"
                   value={to}
-                  onChange={(e) => { setTo(e.target.value); setTablePage(1); }}
+                  onChange={(e) => { setTo(e.target.value); setTablePage(1); void load(from, e.target.value); }}
                   className="rounded-lg border border-[#e2e8f0] bg-[#ffffff] px-3 py-2 text-sm text-slate-700"
                 />
               </label>
-              <button
-                type="button"
-                onClick={() => { setTablePage(1); void load(from, to); }}
-                className="rounded-lg border border-[#e2e8f0] px-3 py-2 text-sm text-slate-600"
-              >
-                Apply Range
-              </button>
             </>
           ) : null}
           {tab === "Annual" ? (

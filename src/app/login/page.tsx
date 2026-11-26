@@ -25,7 +25,23 @@ export default function LoginPage() {
         body: JSON.stringify({ username, password }),
       });
 
-      const data = await res.json();
+      let data: {
+        success?: boolean;
+        error?: string;
+        role?: "admin" | "cashier";
+        two_factor_required?: boolean;
+        must_change_password?: boolean;
+      };
+      try {
+        data = await res.json();
+      } catch {
+        setError(
+          res.ok
+            ? "The server returned an invalid response. Please try again."
+            : `Unable to sign in right now (error ${res.status}). Please try again.`,
+        );
+        return;
+      }
 
       if (data.two_factor_required) {
         router.push("/two-factor-authentication");
@@ -46,7 +62,9 @@ export default function LoginPage() {
         return;
       }
 
-      router.push("/dashboard");
+      router.push(data.role === "cashier" ? "/transactions/cash-management" : "/dashboard");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to sign in. Please try again.");
     } finally {
       setSubmitting(false);
     }

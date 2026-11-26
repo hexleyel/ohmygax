@@ -1,7 +1,17 @@
 export async function getXReport() {
   const res = await fetch("/api/reports/x-report");
-  if (!res.ok) throw new Error("Failed to load X report");
-  return res.json();
+  const responseText = await res.text();
+  let data: any = null;
+  if (responseText.trim()) {
+    try {
+      data = JSON.parse(responseText);
+    } catch {
+      if (res.ok) throw new Error("The server returned an invalid response while loading the X report.");
+    }
+  }
+  if (!res.ok) throw new Error(data?.error || `Failed to load X report (${res.status})`);
+  if (data === null) throw new Error("The server returned an empty response while loading the X report.");
+  return data;
 }
 
 export async function generateZReport() {

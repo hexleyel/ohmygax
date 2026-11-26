@@ -80,9 +80,15 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
       };
     });
     const subtotal = Number(items.reduce((sum, item) => sum + item.quantity * Number(productMap.get(item.product_id)?.selling_price || 0), 0).toFixed(2));
+    const bulkDiscount = Number(items.reduce((sum, item) => {
+      const product = productMap.get(item.product_id)!;
+      return sum + (cylinderCodes.has(product.category) && item.quantity >= settings.bulkDiscountThreshold
+        ? item.quantity * Number(product.selling_price) * settings.bulkDiscountRate / 100
+        : 0);
+    }, 0).toFixed(2));
     const cylinderFees = Number(lineData.reduce((sum, item) => sum + item.cylinder_fee, 0).toFixed(2));
     const vatAmount = calculateVatAmount(subtotal, settings.vatRate);
-    const total_amount = Number((subtotal + cylinderFees).toFixed(2));
+    const total_amount = Number((subtotal + cylinderFees - bulkDiscount).toFixed(2));
     const updated = await db.$transaction(async (tx) => {
       await tx.delivery.update({
         where: { delivery_id: deliveryId },

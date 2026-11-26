@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import AdminOnly from "@/components/AdminOnly";
+import { useSession } from "@/context/SessionContext";
 import {
   PURCHASE_ORDER_STATUS_FILTERS,
   PurchaseOrderStatusBadge,
@@ -48,7 +48,7 @@ type PO = {
 };
 
 const PAGE_SIZE = 5;
-const RECEIVING_STATUS_OPTIONS: Exclude<LineStatus, "pending">[] = ["back-order", "complete"];
+const RECEIVING_STATUS_OPTIONS: Exclude<LineStatus, "pending">[] = ["complete", "back-order"];
 /** Display labels for the shared status list, so the two can't drift apart. */
 const STATUS_LABELS: Record<LineStatus, string> = {
   pending: "Pending",
@@ -57,6 +57,8 @@ const STATUS_LABELS: Record<LineStatus, string> = {
 };
 
 function ReceiveOrdersPageView() {
+  const { user } = useSession();
+  const isAdmin = user?.role === "admin";
   const [orders, setOrders] = useState<PO[]>([]);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] =
@@ -66,7 +68,7 @@ function ReceiveOrdersPageView() {
   const [viewing, setViewing] = useState<PO | null>(null);
 
   // The line currently open in the receive dialog.
-  const [target, setTarget] = useState<{ order: PO; line: POLine } | null>(
+  const [selectedPO, setSelectedPO] = useState<{ order: PO; line: POLine } | null>(
     null,
   );
   const [lineStatus, setLineStatus] = useState<LineStatus>("complete");
@@ -81,7 +83,9 @@ function ReceiveOrdersPageView() {
   const [highlightedLocationIndex, setHighlightedLocationIndex] = useState(0);
   const [warehouseLocations, setWarehouseLocations] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
+  const [confirmReceiptOpen, setConfirmReceiptOpen] = useState(false);
   const [dialogError, setDialogError] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<{ receivedQty: string }>({ receivedQty: "" });
 
   async function load() {
     setLoading(true);
@@ -136,7 +140,8 @@ function ReceiveOrdersPageView() {
   }, []);
 
   function openReceive(order: PO, line: POLine) {
-    setTarget({ order, line });
+    setViewing(null);
+    setSelectedPO({ order, line });
     const hasDiscrepancy =
       Number(line.missing_qty || 0) > 0 ||
       Number(line.damaged_qty || 0) > 0 ||
@@ -151,11 +156,12 @@ function ReceiveOrdersPageView() {
     setMissingQty(String(line.missing_qty ?? 0));
     setDamagedQty(String(line.damaged_qty ?? 0));
     setExcessQty(String(line.excess_qty ?? 0));
-    setStorageLocation(line.product.location ?? "");
-    setLocationSearch(line.product.location ?? "");
+    setStorageLocation("");
+    setLocationSearch("");
     setLocationDropdownOpen(false);
     setHighlightedLocationIndex(0);
     setDialogError("");
+    setFieldErrors({ receivedQty: "" });
   }
 
   const filteredWarehouseLocations = warehouseLocations.filter((location) =>
@@ -171,8 +177,9 @@ function ReceiveOrdersPageView() {
   }
 
   function closeReceive() {
-    setTarget(null);
+    setSelectedPO(null);
     setDialogError("");
+    setFieldErrors({ receivedQty: "" });
   }
 
   function reportDiscrepancy(order: PO) {
@@ -209,14 +216,23 @@ function ReceiveOrdersPageView() {
   }
 
   async function saveReceive() {
-    if (!target) return;
+    if (!selectedPO) return;
     setDialogError("");
 
-    const received = Number(receivedQty || 0);
+    const received = Number(receivedQty);
+    const location = storageLocation.trim() || locationSearch.trim().toUpperCase() || selectedPO.line.product.location?.trim() || "";
+    const nextFieldErrors = {
+      receivedQty: !receivedQty.trim() || !Number.isFinite(received) || received <= 0
+        ? "Quantity received is required and must be greater than 0."
+        : "",
+    };
+    setFieldErrors(nextFieldErrors);
+    if (nextFieldErrors.receivedQty) return;
+
     const missing = Number(missingQty || 0);
     const damaged = Number(damagedQty || 0);
     const excess = Number(excessQty || 0);
-    const ordered = target.line.quantity;
+    const ordered = selectedPO.line.quantity;
 
     const problem = validateReceipt({
       orderedQty: ordered,
@@ -234,22 +250,23 @@ function ReceiveOrdersPageView() {
 
     setSaving(true);
     try {
-      await receivePurchaseOrderLine(target.order.po_id, {
-        item_id: target.line.id,
+      await receivePurchaseOrderLine(selectedPO.order.po_id, {
+        item_id: selectedPO.line.id,
         status: lineStatus,
         received_qty: received,
         missing_qty: missing,
         damaged_qty: damaged,
         excess_qty: excess,
         note: note.trim(),
-        location: storageLocation.trim(),
+        location,
       });
-      if (storageLocation.trim()) {
+      if (location) {
         setWarehouseLocations((locations) =>
-          Array.from(new Set([...locations, storageLocation.trim()])).sort((a, b) => a.localeCompare(b)),
+          Array.from(new Set([...locations, location])).sort((a, b) => a.localeCompare(b)),
         );
       }
       closeReceive();
+      setConfirmReceiptOpen(false);
       load();
     } catch (err) {
       setDialogError(err instanceof Error ? err.message : "Failed to save");
@@ -288,6 +305,7 @@ function ReceiveOrdersPageView() {
         <h1 className="text-3xl font-semibold uppercase">Receive Orders</h1>
       </div>
 
+      {!selectedPO ? <>
       <PurchaseOrderStatusTabs
         value={statusFilter}
         counts={statusCounts}
@@ -330,7 +348,7 @@ function ReceiveOrdersPageView() {
                 const nextLine = canReceive ? order.items.find((line) => !isLineComplete(line)) : undefined;
                 return (
                   <tr key={order.po_id} className="border-t border-[#e2e8f0]">
-                    <td className="px-4 py-3 font-mono text-slate-900">
+                    <td className="px-4 py-3 text-slate-900">
                       {order.reference_no || `PO #${order.po_id}`}
                     </td>
                     <td className="px-4 py-3">{order.supplier.name}</td>
@@ -346,20 +364,18 @@ function ReceiveOrdersPageView() {
                         <button
                           type="button"
                           onClick={() => setViewing(order)}
-                          className="rounded-md border border-[#e2e8f0] px-2 py-1 text-xs text-slate-600 hover:border-blue-600 hover:text-blue-700"
+                          className="rounded-md border border-[#e2e8f0] px-2 py-1 text-sm text-slate-600 hover:border-blue-600 hover:text-blue-700"
                         >
                           View
                         </button>
-                        {nextLine ? (
+                        {isAdmin && nextLine ? (
                           <button
                             type="button"
                             onClick={() => openReceive(order, nextLine)}
-                            className="rounded-md bg-blue-600 px-3 py-1 text-xs font-semibold text-white transition hover:bg-blue-700"
+                            className="rounded-md bg-blue-600 px-3 py-1 text-sm font-semibold text-white transition hover:bg-blue-700"
                           >
                             Receive
                           </button>
-                        ) : order.status === "received" ? (
-                          <span className="text-xs font-semibold uppercase text-emerald-700">Complete</span>
                         ) : null}
                       </div>
                     </td>
@@ -378,8 +394,9 @@ function ReceiveOrdersPageView() {
         onChange={setPage}
         label="purchase orders"
       />
+      </> : null}
 
-      {viewing ? (
+      {viewing && !selectedPO ? (
         <div className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-slate-900/50 p-4">
           <div className="my-8 w-full max-w-4xl overflow-hidden rounded-2xl bg-white shadow-xl">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e2e8f0] bg-[#f8fafc] px-5 py-4">
@@ -395,14 +412,13 @@ function ReceiveOrdersPageView() {
             <div className="overflow-x-auto">
               <table className="min-w-full text-left text-sm">
                 <thead className="text-slate-500">
-                  <tr className="border-b border-[#e2e8f0] text-[11px] uppercase tracking-wide">
+                    <tr className="border-b border-[#e2e8f0] text-sm uppercase tracking-wide">
                     <th className="px-4 py-3">Product</th>
                     <th className="px-4 py-3">Bin Location</th>
                     <th className="px-4 py-3 text-right">Ordered</th>
                     <th className="px-4 py-3 text-right">Received</th>
                     <th className="px-4 py-3 text-right">Amount</th>
-                    <th className="px-4 py-3">Item Status / Exceptions</th>
-                    <th className="px-4 py-3">Action</th>
+                    <th className="px-4 py-3">Item Status</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -410,39 +426,28 @@ function ReceiveOrdersPageView() {
                     <tr key={line.id} className="border-b border-[#e2e8f0] last:border-0">
                       <td className="px-4 py-3">
                         <p>{line.product.name}</p>
-                        <p className="text-xs text-slate-500">{line.product.sku}</p>
+                        <p className="text-sm text-slate-500">{line.product.sku}</p>
                       </td>
-                      <td className="px-4 py-3 font-mono text-xs">{line.product.location || "UNASSIGNED"}</td>
+                      <td className="px-4 py-3">{line.product.location || "UNASSIGNED"}</td>
                       <td className="px-4 py-3 text-right tabular-nums">{line.quantity}</td>
                       <td className="px-4 py-3 text-right tabular-nums">{line.received_qty}</td>
                       <td className="px-4 py-3 text-right tabular-nums">{peso(line.quantity * Number(line.unit_cost))}</td>
                       <td className="px-4 py-3">
                         <PurchaseOrderStatusBadge status={line.receive_status} />
                         {(line.missing_qty || line.damaged_qty || line.excess_qty) ? (
-                          <p className="mt-1 text-xs font-medium text-amber-700">
+                          <p className="mt-1 font-medium text-amber-700">
                             {[line.missing_qty ? `${line.missing_qty} missing` : null, line.damaged_qty ? `${line.damaged_qty} damaged` : null, line.excess_qty ? `${line.excess_qty} excess` : null].filter(Boolean).join(" · ")}
                           </p>
                         ) : null}
-                        {line.receive_note ? <p className="mt-1 text-xs text-slate-500">{line.receive_note}</p> : null}
-                      </td>
-                      <td className="px-4 py-3">
-                        {isLineComplete(line) ? (
-                          <span className="text-xs font-semibold uppercase text-emerald-700">Complete</span>
-                        ) : viewing.status === "pending" || viewing.status === "back-order" ? (
-                          <button type="button" onClick={() => { setViewing(null); openReceive(viewing, line); }} className="rounded-md bg-blue-600 px-3 py-1 text-xs font-semibold text-white hover:bg-blue-700">
-                            Receive
-                          </button>
-                        ) : viewing.status === "issued" ? (
-                          <span className="text-xs text-slate-500">Awaiting confirmation</span>
-                        ) : null}
+                        {line.receive_note ? <p className="mt-1 text-sm text-slate-500">{line.receive_note}</p> : null}
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#e2e8f0] p-4">
-              <button
+            <div className="flex flex-wrap items-center justify-end gap-3 border-t border-[#e2e8f0] p-4">
+              {isAdmin && viewing.status.toLowerCase().replaceAll("_", "-") === "back-order" ? <button
                 type="button"
                 disabled={!viewing.supplier.email}
                 title={viewing.supplier.email ? `Email ${viewing.supplier.email}` : "Supplier email is not available"}
@@ -450,199 +455,116 @@ function ReceiveOrdersPageView() {
                 className="rounded-lg border border-amber-300 px-4 py-2 text-sm font-semibold text-amber-800 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Report Discrepancy
-              </button>
+              </button> : null}
               <button type="button" onClick={() => setViewing(null)} className="rounded-lg border border-[#e2e8f0] px-4 py-2 text-sm text-slate-600">Close</button>
             </div>
           </div>
         </div>
       ) : null}
-      {target ? (
-        <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/50 p-4">
-          <div className="my-8 w-full max-w-xl rounded-2xl bg-white p-6 shadow-xl">
+      {selectedPO ? (
+        <section className="mt-6 w-full rounded-2xl border border-slate-200 bg-white p-4 shadow-sm md:p-6">
             <p className="text-xs font-semibold uppercase tracking-widest text-slate-500">
               Receive
             </p>
             <h3 className="font-mono text-lg font-bold">
-              {target.order.reference_no || `PO #${target.order.po_id}`}
+              {selectedPO.order.reference_no || `PO #${selectedPO.order.po_id}`}
             </h3>
             <p className="text-sm text-slate-600">
-              {target.order.supplier.name}
+              {selectedPO.order.supplier.name}
             </p>
             <p className="mb-4 text-xs text-slate-500">
-              {new Date(target.order.order_date).toLocaleString()}
+              {new Date(selectedPO.order.order_date).toLocaleString()}
             </p>
 
-            <div className="mb-4 overflow-x-hidden">
-              <table className="my-2 w-full table-fixed text-[11px] sm:text-sm">
-                <thead>
-                  <tr className="border-b border-slate-300 text-left text-[11px] uppercase tracking-wide text-slate-500">
-                    <th className="w-[28%] pb-2">Item</th>
-                    <th className="w-[22%] pb-2">Bin Location</th>
-                    <th className="w-[10%] pb-2 text-right">Qty</th>
-                    <th className="w-[20%] whitespace-nowrap pb-2 text-right">Unit Price</th>
-                    <th className="w-[20%] whitespace-nowrap pb-2 text-right">Amount</th>
+                        <div className="mb-4 w-full">
+              <table className="w-full table-fixed text-left text-xs">
+                <colgroup>
+                  <col className="w-[14%]" />
+                  <col className="w-[22%]" />
+                  <col className="w-[12%]" />
+                  <col className="w-[14%]" />
+                  <col className="w-[16%]" />
+                  <col className="w-[22%]" />
+                </colgroup>
+                <thead className="text-slate-500">
+                  <tr className="border-b border-slate-300 text-left font-semibold uppercase tracking-wide">
+                    <th className="pb-2 pr-2">PO #</th>
+                    <th className="pb-2 pr-2">Item</th>
+                    <th className="pb-2 pr-2 text-right">Expected Qty</th>
+                    <th className="pb-2 px-2 text-right">Actual Qty</th>
+                    <th className="pb-2 px-2">Status</th>
+                    <th className="pb-2 pl-2">Storage Location</th>
                   </tr>
                 </thead>
                 <tbody>
-                  <tr className="border-b border-slate-200">
-                    <td className="truncate py-2 pr-1" title={target.line.product.name}>{target.line.product.name}</td>
-                    <td className="truncate py-2 pr-1 font-mono text-[10px] sm:text-xs" title={target.line.product.location || "UNASSIGNED"}>{target.line.product.location || "UNASSIGNED"}</td>
-                    <td className="whitespace-nowrap py-2 text-right tabular-nums">{target.line.quantity}</td>
-                    <td className="whitespace-nowrap py-2 text-right tabular-nums">
-                      {peso(Number(target.line.unit_cost))}
+                  <tr className="border-b border-slate-200 align-top">
+                    <td className="truncate py-3 pr-2 font-mono" title={selectedPO.order.reference_no || `PO #${selectedPO.order.po_id}`}>{selectedPO.order.reference_no || `PO #${selectedPO.order.po_id}`}</td>
+                    <td className="truncate py-3 pr-2" title={selectedPO.line.product.name}>{selectedPO.line.product.name}</td>
+                    <td className="whitespace-nowrap py-3 pr-2 text-right tabular-nums">{selectedPO.line.quantity}</td>
+                    <td className="py-2 px-2">
+                      <input
+                        type="number"
+                        min={0.01}
+                        step="any"
+                        aria-label="Actual quantity"
+                        aria-invalid={Boolean(fieldErrors.receivedQty)}
+                        className={`no-spinner w-full min-w-0 rounded-md border bg-white px-2 py-2 text-right tabular-nums text-slate-900 ${fieldErrors.receivedQty ? "border-red-500" : "border-slate-300"}`}
+                        value={receivedQty}
+                        onChange={(event) => { setReceivedQty(event.target.value); setFieldErrors((current) => ({ ...current, receivedQty: "" })); }}
+                      />
+                      {fieldErrors.receivedQty ? <span role="alert" className="mt-1 block text-[10px] text-red-600">{fieldErrors.receivedQty}</span> : null}
                     </td>
-                    <td className="whitespace-nowrap py-2 text-right tabular-nums">
-                      {peso(target.line.quantity * Number(target.line.unit_cost))}
+                    <td className="py-2 px-2">
+                      <select
+                        aria-label="Receipt status"
+                        value={lineStatus}
+                        onChange={(event) => setLineStatus(event.target.value as LineStatus)}
+                        className="w-full min-w-0 rounded-md border border-slate-300 bg-white px-1 py-2 text-xs text-slate-900"
+                      >
+                        {RECEIVING_STATUS_OPTIONS.map((value) => <option key={value} value={value}>{STATUS_LABELS[value]}</option>)}
+                      </select>
+                    </td>
+                    <td className="py-2 pl-2">
+                      <div className="relative">
+                        <input
+                          type="text"
+                          role="combobox"
+                          aria-label="Storage location / Bin ID"
+                          aria-autocomplete="list"
+                          aria-expanded={locationDropdownOpen}
+                          aria-controls="receive-storage-locations"
+                          autoComplete="off"
+                          maxLength={80}
+                          placeholder="Search Bin ID"
+                          className="w-full min-w-0 rounded-md border border-slate-300 bg-white px-2 py-2 text-xs text-slate-900"
+                          value={locationSearch}
+                          onFocus={() => setLocationDropdownOpen(true)}
+                          onBlur={() => setLocationDropdownOpen(false)}
+                          onChange={(event) => { setLocationSearch(event.target.value.toUpperCase()); setStorageLocation(""); setHighlightedLocationIndex(0); setLocationDropdownOpen(true); }}
+                          onKeyDown={(event) => {
+                            if (event.key === "Escape") setLocationDropdownOpen(false);
+                            else if (event.key === "ArrowDown" && filteredWarehouseLocations.length) { event.preventDefault(); setLocationDropdownOpen(true); setHighlightedLocationIndex((index) => Math.min(index + 1, filteredWarehouseLocations.length - 1)); }
+                            else if (event.key === "ArrowUp" && filteredWarehouseLocations.length) { event.preventDefault(); setLocationDropdownOpen(true); setHighlightedLocationIndex((index) => Math.max(index - 1, 0)); }
+                            else if (event.key === "Enter" && locationDropdownOpen) { const option = filteredWarehouseLocations[highlightedLocationIndex]; if (option) { event.preventDefault(); selectStorageLocation(option); } else if (locationSearch.trim()) { event.preventDefault(); selectStorageLocation(locationSearch); } }
+                          }}
+                        />
+                        {locationDropdownOpen ? (
+                          <div id="receive-storage-locations" role="listbox" className="absolute right-0 top-full z-50 mt-1 max-h-48 w-56 overflow-y-auto rounded-md border border-slate-200 bg-white py-1 shadow-lg">
+                            {filteredWarehouseLocations.map((location, index) => (
+                              <button key={location} id={`receive-storage-location-${index}`} type="button" role="option" aria-selected={location === storageLocation} onMouseDown={(event) => event.preventDefault()} onClick={() => selectStorageLocation(location)} className={`block w-full px-3 py-2 text-left text-sm ${highlightedLocationIndex === index ? "bg-blue-50 text-blue-700" : "text-slate-700 hover:bg-slate-50"}`}>{location}</button>
+                            ))}
+                            {locationSearch.trim() && !warehouseLocations.some((location) => location.toLocaleLowerCase() === locationSearch.trim().toLocaleLowerCase()) ? (
+                              <button type="button" role="option" aria-selected={false} onMouseDown={(event) => event.preventDefault()} onClick={() => selectStorageLocation(locationSearch)} className="block w-full border-t border-slate-100 px-3 py-2 text-left text-sm font-medium text-blue-700 hover:bg-blue-50">Use “{locationSearch.trim()}”</button>
+                            ) : null}
+                            {!filteredWarehouseLocations.length && !locationSearch.trim() ? <p className="px-3 py-2 text-sm text-slate-500">No bin locations available.</p> : null}
+                          </div>
+                        ) : null}
+                      </div>
                     </td>
                   </tr>
                 </tbody>
-                <tfoot>
-                  <tr className="text-base font-bold">
-                    <td className="pt-3" colSpan={4}>Total</td>
-                    <td className="whitespace-nowrap pt-3 text-right tabular-nums">
-                      {peso(target.line.quantity * Number(target.line.unit_cost))}
-                    </td>
-                  </tr>
-                </tfoot>
               </table>
             </div>
-
-            <label className="mb-3 block">
-              <span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">
-                Status
-              </span>
-              <select
-                value={lineStatus}
-                onChange={(e) => setLineStatus(e.target.value)}
-                className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-slate-900"
-              >
-                {RECEIVING_STATUS_OPTIONS.map((value) => (
-                  <option key={value} value={value}>
-                    {STATUS_LABELS[value]}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            {lineStatus !== "pending" ? (
-              <label className="mb-3 block">
-                <span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">
-                  Quantity Received
-                </span>
-                <input
-                  type="number"
-                  min={0}
-                  className="no-spinner w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-right tabular-nums text-slate-900"
-                  value={receivedQty}
-                  onChange={(e) => setReceivedQty(e.target.value)}
-                />
-              </label>
-            ) : null}
-
-            {lineStatus !== "pending" ? (
-              <div className="mb-3">
-                <span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">
-                  STORAGE / BIN LOCATION
-                </span>
-                <div className="relative">
-                  <input
-                    type="text"
-                    role="combobox"
-                    aria-label="Storage / bin location"
-                    aria-autocomplete="list"
-                    aria-expanded={locationDropdownOpen}
-                    aria-controls="receive-storage-locations"
-                    aria-activedescendant={
-                      locationDropdownOpen && filteredWarehouseLocations[highlightedLocationIndex]
-                        ? `receive-storage-location-${highlightedLocationIndex}`
-                        : undefined
-                    }
-                    autoComplete="off"
-                    maxLength={80}
-                    placeholder="Search or enter a bin ID (e.g. SHELF-C2-01)"
-                    className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-slate-900"
-                    value={locationSearch}
-                    onFocus={() => setLocationDropdownOpen(true)}
-                    onBlur={() => setLocationDropdownOpen(false)}
-                    onChange={(event) => {
-                      setLocationSearch(event.target.value.toUpperCase());
-                      setStorageLocation("");
-                      setHighlightedLocationIndex(0);
-                      setLocationDropdownOpen(true);
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === "Escape") {
-                        setLocationDropdownOpen(false);
-                      } else if (event.key === "ArrowDown" && filteredWarehouseLocations.length) {
-                        event.preventDefault();
-                        setLocationDropdownOpen(true);
-                        setHighlightedLocationIndex((index) => Math.min(index + 1, filteredWarehouseLocations.length - 1));
-                      } else if (event.key === "ArrowUp" && filteredWarehouseLocations.length) {
-                        event.preventDefault();
-                        setLocationDropdownOpen(true);
-                        setHighlightedLocationIndex((index) => Math.max(index - 1, 0));
-                      } else if (event.key === "Enter" && locationDropdownOpen) {
-                        const option = filteredWarehouseLocations[highlightedLocationIndex];
-                        if (option) {
-                          event.preventDefault();
-                          selectStorageLocation(option);
-                        } else if (locationSearch.trim()) {
-                          event.preventDefault();
-                          selectStorageLocation(locationSearch);
-                        }
-                      }
-                    }}
-                  />
-                  {locationDropdownOpen ? (
-                    <div
-                      id="receive-storage-locations"
-                      role="listbox"
-                      className="absolute left-0 right-0 top-full z-50 mt-1 max-h-48 overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 shadow-lg"
-                    >
-                      {filteredWarehouseLocations.map((location, index) => (
-                        <button
-                          id={`receive-storage-location-${index}`}
-                          key={location}
-                          type="button"
-                          role="option"
-                          aria-selected={location === storageLocation}
-                          onMouseDown={(event) => event.preventDefault()}
-                          onClick={() => selectStorageLocation(location)}
-                          className={`block w-full px-3 py-2 text-left text-sm ${
-                            highlightedLocationIndex === index ? "bg-blue-50 text-blue-700" : "text-slate-700 hover:bg-slate-50"
-                          }`}
-                        >
-                          {location}
-                        </button>
-                      ))}
-                      {locationSearch.trim() && !warehouseLocations.some(
-                        (location) => location.toLocaleLowerCase() === locationSearch.trim().toLocaleLowerCase(),
-                      ) ? (
-                        <button
-                          type="button"
-                          role="option"
-                          aria-selected={false}
-                          onMouseDown={(event) => event.preventDefault()}
-                          onClick={() => selectStorageLocation(locationSearch)}
-                          className="block w-full border-t border-slate-100 px-3 py-2 text-left text-sm font-medium text-blue-700 hover:bg-blue-50"
-                        >
-                          Use “{locationSearch.trim()}”
-                        </button>
-                      ) : null}
-                      {!filteredWarehouseLocations.length && !locationSearch.trim() ? (
-                        <p className="px-3 py-2 text-sm text-slate-500">No bin locations available.</p>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </div>
-                {storageLocation.trim() ? (
-                  <span className="mt-1 block text-xs text-slate-500">
-                    This product will be stored at {storageLocation.trim()}.
-                  </span>
-                ) : null}
-              </div>
-            ) : null}
-
             {lineStatus === "back-order" ? (
               <div className="mb-3 space-y-3 rounded-lg border border-amber-200 bg-amber-50/60 p-3">
                 <p className="text-xs font-semibold uppercase tracking-wide text-amber-800">
@@ -666,7 +588,7 @@ function ReceiveOrdersPageView() {
                   />
                 </div>
                 <p className="text-[11px] text-slate-600">
-                  Expected {target.line.quantity} · Received {receivedQty || 0}
+                  Expected {selectedPO.line.quantity} · Received {receivedQty || 0}
                 </p>
                 <label className="block">
                   <span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">
@@ -687,24 +609,60 @@ function ReceiveOrdersPageView() {
               <p className="mb-3 text-sm text-red-600">{dialogError}</p>
             ) : null}
 
-            <div className="flex gap-2">
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={closeReceive}
+                className="min-w-28 rounded-lg border border-[#e2e8f0] px-4 py-2 text-sm text-slate-600 disabled:opacity-60"
+              >
+                Back
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => setConfirmReceiptOpen(true)}
+                className="min-w-36 rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white transition hover:bg-blue-700 disabled:opacity-60"
+              >
+                Confirm Receipt
+              </button>
+            </div>
+        </section>
+      ) : null}
+      {selectedPO && confirmReceiptOpen ? (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/50 p-4" role="presentation">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="confirm-receipt-title"
+            aria-describedby="confirm-receipt-message"
+            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl"
+          >
+            <h2 id="confirm-receipt-title" className="text-lg font-semibold text-slate-900">
+              Confirm Order Receipt?
+            </h2>
+            <p id="confirm-receipt-message" className="mt-2 text-sm leading-6 text-slate-600">
+              Verify the received quantity and bin storage location before updating inventory for {selectedPO.line.product.name}.
+            </p>
+            <div className="mt-6 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => setConfirmReceiptOpen(false)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+              >
+                Cancel
+              </button>
               <button
                 type="button"
                 disabled={saving}
                 onClick={saveReceive}
-                className="flex-1 rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white transition hover:bg-blue-700 disabled:opacity-60"
+                className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
               >
-                {saving ? "Confirming…" : "Confirm Receipt"}
-              </button>
-              <button
-                type="button"
-                onClick={closeReceive}
-                className="flex-1 rounded-lg border border-[#e2e8f0] px-4 py-2 text-sm text-slate-600"
-              >
-                Close
+                {saving ? "Saving…" : "Confirm & Save"}
               </button>
             </div>
-          </div>
+          </section>
         </div>
       ) : null}
     </div>
@@ -712,11 +670,7 @@ function ReceiveOrdersPageView() {
 }
 
 export default function ReceiveOrdersPage() {
-  return (
-    <AdminOnly>
-      <ReceiveOrdersPageView />
-    </AdminOnly>
-  );
+  return <ReceiveOrdersPageView />;
 }
 
 function QtyField({

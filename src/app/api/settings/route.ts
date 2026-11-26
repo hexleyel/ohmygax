@@ -8,7 +8,10 @@ export async function GET(req: NextRequest) {
   try {
     requireAuth(req);
     const rows = await db.settings.findMany();
-    const settings = { ...DEFAULT_SETTINGS, ...Object.fromEntries(rows.map((r) => [r.key, r.value])) };
+    const settings = {
+      ...DEFAULT_SETTINGS,
+      ...Object.fromEntries(rows.filter((r) => r.key in DEFAULT_SETTINGS).map((r) => [r.key, r.value])),
+    };
     return NextResponse.json(settings);
   } catch (error) {
     if (error instanceof AuthError) {
@@ -23,9 +26,13 @@ export async function PUT(req: NextRequest) {
   try {
     const session = requireAuth(req, "admin");
     const body = await req.json() as Record<string, string>;
+    const entries = Object.entries(body).filter(([key]) => key in DEFAULT_SETTINGS);
+    if (entries.length !== Object.keys(body).length) {
+      return NextResponse.json({ error: "Unknown setting." }, { status: 400 });
+    }
 
     await db.$transaction(
-      Object.entries(body).map(([key, value]) =>
+      entries.map(([key, value]) =>
         db.settings.upsert({
           where: { key },
           update: { value: String(value) },
@@ -38,11 +45,14 @@ export async function PUT(req: NextRequest) {
       user: session,
       action: "SETTINGS_UPDATE",
       module: "Settings",
-      details: `Updated settings: ${Object.keys(body).join(", ")}`,
+      details: `Updated settings: ${entries.map(([key]) => key).join(", ")}`,
     });
 
     const rows = await db.settings.findMany();
-    return NextResponse.json({ ...DEFAULT_SETTINGS, ...Object.fromEntries(rows.map((r) => [r.key, r.value])) });
+    return NextResponse.json({
+      ...DEFAULT_SETTINGS,
+      ...Object.fromEntries(rows.filter((r) => r.key in DEFAULT_SETTINGS).map((r) => [r.key, r.value])),
+    });
   } catch (error) {
     if (error instanceof AuthError) {
       return NextResponse.json({ error: error.message }, { status: error.status });

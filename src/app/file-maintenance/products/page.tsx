@@ -10,6 +10,7 @@ import {
 } from "@/utils/api-services/productService";
 import { listCategories } from "@/utils/api-services/categoryService";
 import { listUoms } from "@/utils/api-services/uomService";
+import { getSettings } from "@/utils/api-services/settingsService";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import AdminOnly from "@/components/AdminOnly";
 import Pagination, { clampPage, pageSlice } from "@/components/Pagination";
@@ -40,6 +41,7 @@ const emptyForm = {
   name: "",
   category: "",
   uom: "pcs",
+  margin_pct: "10",
   base_price: "",
   min_stock: "",
 };
@@ -48,6 +50,7 @@ function ProductsPageView() {
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [uoms, setUoms] = useState<Uom[]>([]);
+  const [defaultMarkup, setDefaultMarkup] = useState("10");
   const [archivedProducts, setArchivedProducts] = useState<Product[]>([]);
   const [showArchive, setShowArchive] = useState(false);
   const [search, setSearch] = useState("");
@@ -99,7 +102,13 @@ function ProductsPageView() {
       setCategories(rows);
       setForm((f) => (f.category ? f : { ...f, category: rows[0]?.code ?? "" }));
     });
-    listUoms().then(setUoms);
+    listUoms().then((rows: Uom[]) => {
+      setUoms(rows);
+      setForm((f) => (f.uom ? f : { ...f, uom: rows[0]?.code ?? "" }));
+    });
+    getSettings().then((settings) => {
+      setDefaultMarkup(settings.default_markup_pct || "10");
+    });
   }, []);
 
   useEffect(() => {
@@ -127,7 +136,7 @@ function ProductsPageView() {
 
   function startAdd() {
     setEditingId(null);
-    setForm({ ...emptyForm, category: categories[0]?.code ?? "" });
+    setForm({ ...emptyForm, category: categories[0]?.code ?? "", margin_pct: defaultMarkup });
     setError("");
     setShowForm(true);
   }
@@ -135,9 +144,11 @@ function ProductsPageView() {
   function startEdit(product: Product) {
     setEditingId(product.product_id);
     setForm({
+      ...emptyForm,
       name: product.name,
       category: product.category,
       uom: product.uom,
+      margin_pct: String(product.margin_pct),
       min_stock: String(product.min_stock),
     });
     setError("");
@@ -164,6 +175,7 @@ function ProductsPageView() {
         await updateProduct(editingId, {
           name: form.name,
           category: form.category,
+          uom: form.uom,
           min_stock: form.min_stock,
         });
       } else {
@@ -202,7 +214,6 @@ function ProductsPageView() {
   const editingProductCode = editingId
     ? products.find((p) => p.product_id === editingId)?.sku
     : null;
-
   return (
     <div className="min-h-screen bg-slate-50 p-6 text-slate-900">
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
@@ -286,6 +297,20 @@ function ProductsPageView() {
               </select>
             </Field>
 
+            <Field label="Unit of Measurement (UOM)">
+              <select
+                className={inputClass}
+                value={form.uom}
+                onChange={(e) => setForm({ ...form, uom: e.target.value })}
+              >
+                {uoms.map((uom) => (
+                  <option key={uom.uom_id} value={uom.code}>
+                    {uom.name} ({uom.code})
+                  </option>
+                ))}
+              </select>
+            </Field>
+
             <Field label="Minimum Stock">
               <input
                 className={inputClass}
@@ -297,31 +322,18 @@ function ProductsPageView() {
             </Field>
 
             {!editingId ? (
-              <Field label="Unit of Measurement (UOM)">
-                <select
-                  className={inputClass}
-                  value={form.uom}
-                  onChange={(e) => setForm({ ...form, uom: e.target.value })}
-                >
-                  {uoms.map((u) => (
-                    <option key={u.uom_id} value={u.code}>
-                      {u.name} ({u.code})
-                    </option>
-                  ))}
-                </select>
-              </Field>
-            ) : null}
-
-            {!editingId ? (
               <Field label="Base Price">
-                <input
-                  className={inputClass}
-                  type="number"
-                  min={0}
-                  step="0.01"
-                  value={form.base_price}
-                  onChange={(e) => setForm({ ...form, base_price: e.target.value })}
-                />
+                <div className="relative">
+                  <span aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-500">₱</span>
+                  <input
+                    className={`${inputClass} pl-8`}
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={form.base_price}
+                    onChange={(e) => setForm({ ...form, base_price: e.target.value })}
+                  />
+                </div>
               </Field>
             ) : null}
           </div>
@@ -352,6 +364,7 @@ function ProductsPageView() {
               <th className="px-4 py-3">Product Code</th>
               <th className="px-4 py-3">Name</th>
               <th className="px-4 py-3">Category</th>
+              <th className="px-4 py-3">UOM</th>
               <th className="px-4 py-3">Min Stock</th>
               <th className="px-4 py-3">Actions</th>
             </tr>
@@ -359,20 +372,20 @@ function ProductsPageView() {
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan={5} className="px-4 py-6 text-center text-slate-500">
+                <td colSpan={6} className="px-4 py-6 text-center text-slate-500">
                   Loading…
                 </td>
               </tr>
             ) : products.length === 0 ? (
               <tr>
-                <td colSpan={5} className="px-4 py-6 text-center text-slate-500">
+                <td colSpan={6} className="px-4 py-6 text-center text-slate-500">
                   No products found.
                 </td>
               </tr>
             ) : (
               visibleProducts.map((product) => (
                 <tr key={product.product_id} className="border-t border-[#e2e8f0]">
-                  <td className="px-4 py-3 font-mono text-slate-900">
+                  <td className="px-4 py-3 text-sm font-medium text-slate-900">
                     {product.sku}
                   </td>
                   <td className="px-4 py-3">{product.name}</td>
@@ -380,20 +393,25 @@ function ProductsPageView() {
                     {categories.find((c) => c.code === product.category)?.name ??
                       product.category}
                   </td>
+                  <td className="px-4 py-3">{uoms.find((uom) => uom.code === product.uom)?.name ?? product.uom}</td>
                   <td className="px-4 py-3 tabular-nums">{product.min_stock}</td>
                   <td className="px-4 py-3">
                     <div className="flex gap-2">
                       <button
                         type="button"
                         onClick={() => startEdit(product)}
-                        className="rounded-md border border-[#e2e8f0] px-2 py-1 text-xs text-slate-600 hover:border-blue-600 hover:text-blue-700"
+                        className="rounded-md border border-[#e2e8f0] px-2 py-1 text-sm text-slate-600 hover:border-blue-600 hover:text-blue-700"
                       >
                         Edit
                       </button>
                       <button
                         type="button"
                         onClick={() => setArchiveTarget(product)}
-                        className="rounded-md border border-[#e2e8f0] px-2 py-1 text-xs text-slate-600 hover:border-blue-600 hover:text-blue-700"
+                        className={`rounded-md border px-3 py-1 text-sm font-semibold transition ${
+                          product.status === "active"
+                            ? "border-rose-200 text-rose-600 hover:bg-rose-50"
+                            : "border-emerald-200 text-emerald-700 hover:bg-emerald-50"
+                        }`}
                       >
                         {product.status === "active" ? "Archive" : "Restore"}
                       </button>
@@ -437,11 +455,11 @@ function ProductsPageView() {
                 <tbody>
                   {archiveLoading ? <tr><td colSpan={5} className="px-4 py-6 text-center text-slate-500">Loading archived products…</td></tr> : archivedProducts.length === 0 ? <tr><td colSpan={5} className="px-4 py-6 text-center text-slate-500">No archived products found.</td></tr> : visibleArchivedProducts.map((product) => (
                     <tr key={product.product_id} className="border-t border-slate-100">
-                      <td className="px-4 py-3 font-mono">{product.sku}</td>
+                      <td className="px-4 py-3">{product.sku}</td>
                       <td className="px-4 py-3">{product.name}</td>
                       <td className="px-4 py-3">{categories.find((category) => category.code === product.category)?.name ?? product.category}</td>
                       <td className="px-4 py-3 tabular-nums">{product.min_stock}</td>
-                      <td className="px-4 py-3"><button type="button" onClick={() => setArchiveTarget(product)} className="rounded-md border border-emerald-200 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50">Restore</button></td>
+                      <td className="px-4 py-3"><button type="button" onClick={() => setArchiveTarget(product)} className="rounded-md border border-emerald-200 px-3 py-1.5 text-sm font-semibold text-emerald-700 hover:bg-emerald-50">Restore</button></td>
                     </tr>
                   ))}
                 </tbody>
@@ -464,7 +482,7 @@ function ProductsPageView() {
         open={saveConfirmOpen}
         title={editingId ? "Update Product?" : "Save Product?"}
         message="Are you sure you want to save this product?"
-        confirmLabel={editingId ? "Update Product" : "Save Product"}
+        confirmLabel={editingId ? "Update" : "Yes"}
         cancelLabel="Go back"
         busy={busy}
         onConfirm={confirmSave}

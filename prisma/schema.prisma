@@ -142,6 +142,20 @@ model Product {
   @@map("products")
 }
 
+model WarehouseLocation {
+  location_id   Int      @id @default(autoincrement())
+  code          String   @unique @db.VarChar(80)
+  location_type String   @db.VarChar(20)
+  status        String   @default("active") @db.VarChar(20)
+  archived_at   DateTime?
+  created_at    DateTime @default(now())
+
+  inventoryLogs InventoryLog[]
+  purchaseOrderItems PurchaseOrderItem[]
+
+  @@map("warehouse_locations")
+}
+
 model ProductSupplier {
   id          Int      @id @default(autoincrement())
   product_id  Int
@@ -186,6 +200,8 @@ model PurchaseOrderItem {
   receive_status String        @default("pending") @db.VarChar(20)
   receive_note   String?       @db.Text
   received_at    DateTime?
+  warehouse_location_id Int?
+  warehouseLocation WarehouseLocation? @relation(fields: [warehouse_location_id], references: [location_id], onDelete: SetNull)
   purchaseOrder PurchaseOrder @relation(fields: [po_id], references: [po_id])
   product       Product       @relation(fields: [product_id], references: [product_id])
 
@@ -303,12 +319,16 @@ model InventoryLog {
   log_id      Int      @id @default(autoincrement())
   product_id  Int
   product     Product  @relation(fields: [product_id], references: [product_id])
+  warehouse_location_id Int?
+  warehouseLocation WarehouseLocation? @relation(fields: [warehouse_location_id], references: [location_id], onDelete: SetNull)
   change_type String   @db.VarChar(30)
   quantity    Int      @default(0)
   reason      String?  @db.VarChar(255)
   ref_type    String?  @db.VarChar(30)
   ref_id      Int?
   created_at  DateTime @default(now())
+
+  @@index([warehouse_location_id])
 
   @@map("inventory_logs")
 }

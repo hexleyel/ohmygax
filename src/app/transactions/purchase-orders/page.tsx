@@ -12,7 +12,6 @@ import {
 } from "@/utils/api-services/purchaseOrderService";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import Pagination, { clampPage, pageSlice } from "@/components/Pagination";
-import AdminOnly from "@/components/AdminOnly";
 import {
   PURCHASE_ORDER_STATUS_FILTERS,
   PurchaseOrderStatusBadge,
@@ -22,6 +21,8 @@ import {
 } from "@/components/PurchaseOrderStatus";
 import { useSession } from "@/context/SessionContext";
 import { peso } from "@/lib/format";
+import { purchaseOrderBaseProductName, purchaseOrderLineKey, purchaseOrderVariantName } from "@/lib/purchaseOrderLineKey";
+import { todayInManila } from "@/lib/dateOnly";
 
 type Line = {
   product_id: number;
@@ -57,6 +58,7 @@ type Category = { category_id: number; code: string; name: string; is_cylinder?:
 
 type PO = {
   po_id: number;
+  supplier_id: number;
   reference_no: string | null;
   status: string;
   total_amount: number;
@@ -68,7 +70,7 @@ type PO = {
   createdBy: { full_name: string; role: string } | null;
   items: {
     id: number;
-    product: { name: string; sku: string };
+    product: { name: string; sku: string; category: string; uom: string };
     quantity: number;
     unit_cost: number;
   }[];
@@ -117,10 +119,12 @@ function PurchaseOrdersPageView() {
   const [duplicateWarning, setDuplicateWarning] = useState("");
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [confirmTarget, setConfirmTarget] = useState<PO | null>(null);
+  const [confirmModalMode, setConfirmModalMode] = useState<"view" | "create">("create");
   const [confirmLines, setConfirmLines] = useState<ConfirmationLine[]>([]);
   const [activeConfirmDropdown, setActiveConfirmDropdown] = useState<string | null>(null);
   const [cancelTarget, setCancelTarget] = useState<PO | null>(null);
   const [saving, setSaving] = useState(false);
+  const minimumDeliveryDate = todayInManila();
 
   async function load() {
     const [poData, supplierData, productData, categoryData] = await Promise.all([
@@ -163,34 +167,23 @@ function PurchaseOrdersPageView() {
     );
   }
 
-  function productFamily(product: Product): ProductFamily | null {
-    if (product.category === "cylinder") return "LPG";
-    if (/regulator/i.test(product.name)) return "Regulator";
-    if (/hose/i.test(product.name)) return "Hose";
-    return categories.find((category) => category.code === product.category)?.name ?? product.category;
+  function categoryName(code: string) {
+    if (code.toLocaleLowerCase() === "cylinder") return "Cylinder";
+    return categories.find((category) => category.code === code)?.name ?? code;
   }
 
   function baseProductLabel(product: Product) {
-    const category = categories.find((row) => row.code === product.category);
-    if (category?.is_cylinder || product.category.toLocaleLowerCase() === "cylinder") return "LPG";
-    if (/regulator/i.test(product.name)) return "Regulator";
-    if (/hose/i.test(product.name)) return "Hose";
-    const normalizedName = product.name
-      .replace(/^(?:set|kit)\s*[-:]\s*/i, "")
-      .replace(/\s+\d+(?:\.\d+)?\s*(?:kg|g|ml|l|m|inches?|burners?)\b.*$/i, "")
-      .trim();
-    return normalizedName || product.name;
+    return purchaseOrderBaseProductName(product);
   }
 
   function selectCategory(index: number, categoryCode: string) {
-    const category = categories.find((row) => row.code === categoryCode);
     updateLine(index, {
       product_id: 0,
       product_code: "",
       product_family: "",
       product_search: "",
       category_code: categoryCode,
-      category_search: category?.name ?? categoryCode,
+      category_search: categoryName(categoryCode),
       variant_search: "",
       unit_cost: "",
     });
@@ -200,14 +193,13 @@ function PurchaseOrdersPageView() {
 
   function selectBaseProduct(index: number, baseLabel: string) {
     const product = supplierProducts.find((candidate) => baseProductLabel(candidate) === baseLabel);
-    const category = product ? categories.find((row) => row.code === product.category) : undefined;
     updateLine(index, {
       product_id: 0,
       product_code: "",
-      product_family: product ? productFamily(product) ?? "" : "",
+      product_family: product ? baseProductLabel(product) : "",
       product_search: baseLabel,
       category_code: product?.category ?? "",
-      category_search: category?.name ?? (product?.category === "cylinder" ? "Cylinder" : product ? "Accessory" : ""),
+      category_search: product ? categoryName(product.category) : "",
       variant_search: "",
       unit_cost: "",
     });
@@ -216,13 +208,7 @@ function PurchaseOrdersPageView() {
   }
 
   function productVariantLabel(product: Product) {
-    const size = product.name.match(/\d+(?:\.\d+)?\s*(?:kg|m)\b/i)?.[0];
-    if (size) return size.replace(/\s+/g, "").toLowerCase();
-    if (product.category === "cylinder" && product.name.trim().toLowerCase() === "lpg") {
-      return "Cylinder";
-    }
-    const unit = product.uom.toLowerCase() === "pcs" ? "Pcs" : product.uom;
-    return unit;
+    return purchaseOrderVariantName(product);
   }
 
   function selectedVariantLabel(product: Product) {
@@ -233,28 +219,30 @@ function PurchaseOrdersPageView() {
     setDuplicateWarning("");
 
     if (productId > 0) {
-      const alreadyOn = lines.some(
-        (line, i) => i !== index && line.product_id === productId,
-      );
+      const selectedProduct = products.find((candidate) => candidate.product_id === productId);
+      const selectedKey = selectedProduct ? purchaseOrderLineKey(selectedProduct) : "";
+      const alreadyOn = lines.some((line, i) => {
+        if (i === index || !line.product_id) return false;
+        const existingProduct = products.find((candidate) => candidate.product_id === line.product_id);
+        return Boolean(existingProduct && purchaseOrderLineKey(existingProduct) === selectedKey);
+      });
       if (alreadyOn) {
         const product = products.find((p) => p.product_id === productId);
         setDuplicateWarning(
-          `${product?.name ?? "That product"} is already on this order.`,
+          `${product ? `${baseProductLabel(product)} / ${productVariantLabel(product)}` : "That product and size"} are already on this order. Increase the existing line quantity instead.`,
         );
         return;
       }
     }
 
     const product = products.find((p) => p.product_id === productId);
-    const family = product ? productFamily(product) : null;
-    const category = product ? categories.find((row) => row.code === product.category) : null;
     updateLine(index, {
       product_id: productId,
       product_code: product?.sku ?? "",
-      product_family: family ?? "",
+      product_family: product ? baseProductLabel(product) : "",
       product_search: product ? baseProductLabel(product) : "",
       category_code: product?.category ?? "",
-      category_search: category?.name ?? (product?.category === "cylinder" ? "Cylinder" : product ? "Accessory" : ""),
+      category_search: product ? categoryName(product.category) : "",
       variant_search: product ? selectedVariantLabel(product) : "",
       unit_cost:
         productId > 0 && product && Number(product.base_price) > 0
@@ -266,18 +254,17 @@ function PurchaseOrdersPageView() {
 
   function removeLine(index: number) {
     setDuplicateWarning("");
-    setLines((current) =>
-      current.length === 1
-        ? [{ ...emptyLine }]
-        : current.filter((_, i) => i !== index),
-    );
+    setLines((current) => current.length <= 1 ? current : current.filter((_, i) => i !== index));
   }
 
   const filledLines = lines.filter((l) => l.product_id > 0);
-  const productFamilies = Array.from(new Set(products.map(productFamily).filter((family): family is string => Boolean(family))));
   const selectedSupplier = suppliers.find((supplier) => String(supplier.supplier_id) === supplierId);
   const supplierProductIds = new Set((selectedSupplier?.suppliedProducts ?? []).map((product) => product.product_id));
   const supplierProducts = products.filter((product) => supplierProductIds.has(product.product_id));
+  const confirmationSupplierProducts = confirmTarget
+    ? products.filter((product) => suppliers.find((supplier) => supplier.supplier_id === confirmTarget.supplier_id)?.suppliedProducts.some((item) => item.product_id === product.product_id))
+    : [];
+  const confirmationSupplierCategoryCodes = new Set(confirmationSupplierProducts.map((product) => product.category));
 
   const poTotal = lines.reduce(
     (sum, l) => sum + Number(l.quantity || 0) * Number(l.unit_cost || 0),
@@ -290,6 +277,10 @@ function PurchaseOrdersPageView() {
 
     if (!supplierId) {
       setError("Choose a supplier first.");
+      return;
+    }
+    if (!estimatedDeliveryDate || estimatedDeliveryDate < minimumDeliveryDate) {
+      setError("Estimated delivery date must be today or later.");
       return;
     }
     if (filledLines.length === 0) {
@@ -369,21 +360,48 @@ function PurchaseOrdersPageView() {
     }
   }
 
-  function openOrderConfirmation(order: PO) {
+  async function confirmViewedOrder() {
+    if (!viewing) return;
+    const items = viewing.items.map((item) => ({
+      item_id: item.id,
+      product_id: products.find((product) => product.sku === item.product.sku)?.product_id ?? 0,
+      quantity: Number(item.quantity),
+      unit_cost: Number(item.unit_cost),
+    }));
+    if (!items.length || items.some((item) => !item.product_id)) {
+      setError("Could not resolve all purchase order products for confirmation.");
+      return;
+    }
+
+    setSaving(true);
     setError("");
+    try {
+      await confirmPurchaseOrder(viewing.po_id, items);
+      setViewing(null);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to confirm PO");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function openEditableOrderModal(order: PO, mode: "view" | "create" = "create") {
+    setError("");
+    setViewing(null);
+    setConfirmModalMode(mode);
     setConfirmLines(order.items.map((item) => {
       const product = products.find((row) => row.sku === item.product.sku);
-      const family = product ? productFamily(product) ?? "" : "";
-      const category = product ? categories.find((row) => row.code === product.category) : undefined;
+      const family = product ? baseProductLabel(product) : "";
       return {
         ...emptyLine,
         item_id: item.id,
         product_id: product?.product_id ?? 0,
         product_code: product?.sku ?? item.product.sku,
         product_family: family,
-        product_search: family,
+        product_search: product ? baseProductLabel(product) : item.product.name,
         category_code: product?.category ?? "",
-        category_search: category?.name ?? "",
+        category_search: product ? categoryName(product.category) : "",
         variant_search: product ? productVariantLabel(product) : item.product.name,
         quantity: String(item.quantity),
         unit_cost: String(item.unit_cost),
@@ -393,38 +411,61 @@ function PurchaseOrdersPageView() {
     setConfirmTarget(order);
   }
 
+  function openReadOnlyOrderModal(order: PO) {
+    setConfirmTarget(null);
+    setViewing(order);
+  }
+
   function updateConfirmationLine(itemId: number, patch: Partial<ConfirmationLine>) {
     setConfirmLines((current) => current.map((line) => line.item_id === itemId ? { ...line, ...patch } : line));
   }
 
   function selectConfirmationFamily(itemId: number, family: ProductFamily) {
-    const product = products.find((row) => productFamily(row) === family);
-    const category = categories.find((row) => row.code === product?.category);
+    const product = confirmationSupplierProducts.find((row) => baseProductLabel(row) === family);
     updateConfirmationLine(itemId, {
       product_id: 0, product_code: "", product_family: family, product_search: family,
-      category_code: product?.category ?? "", category_search: category?.name ?? (product?.category === "cylinder" ? "Cylinder" : "Accessory"),
+      category_code: product?.category ?? "", category_search: product ? categoryName(product.category) : "",
       variant_search: "", unit_cost: "",
     });
     setActiveConfirmDropdown(null);
   }
 
   function selectConfirmationCategory(itemId: number, categoryCode: string) {
-    const category = categories.find((row) => row.code === categoryCode);
     updateConfirmationLine(itemId, {
       product_id: 0, product_code: "", product_family: "", product_search: "",
-      category_code: categoryCode, category_search: category?.name ?? categoryCode,
+      category_code: categoryCode, category_search: categoryName(categoryCode),
       variant_search: "", unit_cost: "",
     });
     setActiveConfirmDropdown(null);
   }
 
   function selectConfirmationProduct(itemId: number, product: Product) {
+    const duplicate = confirmLines.some((line) => {
+      if (line.item_id === itemId || !line.product_id) return false;
+      const selected = products.find((candidate) => candidate.product_id === line.product_id);
+      return Boolean(selected && purchaseOrderLineKey(selected) === purchaseOrderLineKey(product));
+    });
+    if (duplicate) {
+      setError("That product and size are already on this order. Increase the existing line quantity instead.");
+      return;
+    }
+    setError("");
     updateConfirmationLine(itemId, {
       product_id: product.product_id, product_code: product.sku,
+      product_family: baseProductLabel(product), product_search: baseProductLabel(product),
+      category_code: product.category,
+      category_search: categoryName(product.category),
       variant_search: productVariantLabel(product),
       unit_cost: Number(product.last_unit_cost ?? product.base_price).toFixed(2),
     });
     setActiveConfirmDropdown(null);
+  }
+
+  function addConfirmationLine() {
+    setConfirmLines((current) => {
+      const nextItemId = Math.min(0, ...current.map((line) => line.item_id)) - 1;
+      return [...current, { ...emptyLine, item_id: nextItemId }];
+    });
   }
 
   const confirmationTotal = confirmLines.reduce((sum, line) => {
@@ -499,21 +540,30 @@ function PurchaseOrdersPageView() {
               <input
                 type="date"
                 required
+                min={minimumDeliveryDate}
                 value={estimatedDeliveryDate}
-                onChange={(event) => setEstimatedDeliveryDate(event.target.value)}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  if (value && value < minimumDeliveryDate) {
+                    setError("Estimated delivery date must be today or later.");
+                    return;
+                  }
+                  setError("");
+                  setEstimatedDeliveryDate(value);
+                }}
                 className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-slate-900"
               />
             </label>
           </div>
 
           <div className="mb-2 grid min-w-[1160px] grid-cols-[minmax(0,2.5fr)_minmax(0,1.5fr)_minmax(0,2fr)_minmax(0,1fr)_minmax(0,2fr)_minmax(0,2fr)_minmax(0,1fr)] items-center gap-3 px-1 text-xs font-semibold uppercase tracking-wide text-slate-500">
-            <span>Product</span>
-            <span>Category</span>
-            <span>UOM / Size</span>
-            <span>Quantity</span>
-            <span className="text-right">Unit Price (₱)</span>
-            <span className="text-right">SUBTOTAL</span>
-            <span>Action</span>
+            <span>PRODUCT</span>
+            <span>CATEGORY</span>
+            <span>UOM / SIZE</span>
+            <span>QTY</span>
+            <span className="text-right">UNIT PRICE (₱)</span>
+            <span className="text-right">AMOUNT (₱)</span>
+            <span>ACTION</span>
           </div>
 
           {lines.map((line, index) => (
@@ -643,7 +693,7 @@ function PurchaseOrdersPageView() {
                           onClick={() => selectCategory(index, category.code)}
                           className="w-full px-3 py-2 text-left text-sm text-slate-700 hover:bg-blue-50 hover:text-blue-700"
                         >
-                          {category.name}
+                          {category.code.toLocaleLowerCase() === "cylinder" ? "Cylinder" : category.name}
                         </button>
                       )) : <p className="px-3 py-2 text-sm text-slate-500">No matching categories.</p>}
                     </div>
@@ -675,8 +725,14 @@ function PurchaseOrdersPageView() {
                 />
                 {activeUomLine === index && line.category_code ? (() => {
                   const query = line.variant_search.trim().toLocaleLowerCase();
+                  const selectedKeys = new Set(lines.flatMap((selectedLine, selectedIndex) => {
+                    if (selectedIndex === index || !selectedLine.product_id) return [];
+                    const selectedProduct = products.find((product) => product.product_id === selectedLine.product_id);
+                    return selectedProduct ? [purchaseOrderLineKey(selectedProduct)] : [];
+                  }));
                   const matches = supplierProducts.filter((product) => {
-                    if (product.category !== line.category_code || (line.product_search && baseProductLabel(product) !== line.product_search)) return false;
+                    if (product.category !== line.category_code || (line.product_family && baseProductLabel(product) !== line.product_family)) return false;
+                    if (selectedKeys.has(purchaseOrderLineKey(product))) return false;
                     const searchable = `${productVariantLabel(product)} ${product.name} ${product.sku} ${product.uom}`.toLocaleLowerCase();
                     return !query || searchable.includes(query);
                   }).slice(0, 20);
@@ -749,10 +805,12 @@ function PurchaseOrdersPageView() {
               <button
                 type="button"
                 onClick={() => removeLine(index)}
+                disabled={lines.length <= 1}
                 title="Remove this line"
-                className="h-10.5 w-full rounded-lg border border-[#e2e8f0] text-sm text-slate-500 transition hover:border-red-500 hover:text-red-600"
+                aria-label="Remove line"
+                className="h-10.5 w-full rounded-lg border border-[#e2e8f0] text-sm text-slate-500 transition hover:border-red-500 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40"
               >
-                ✕
+                ×
               </button>
             </div>
           ))}
@@ -784,6 +842,7 @@ function PurchaseOrdersPageView() {
         </form>
       ) : null}
 
+      {!showForm && !confirmTarget ? <>
       <PurchaseOrderStatusTabs
         value={statusFilter}
         counts={statusCounts}
@@ -800,12 +859,12 @@ function PurchaseOrdersPageView() {
         <table className="min-w-full text-left text-sm">
           <thead className="bg-[#f1f5f9] text-slate-500">
             <tr>
-              <th className="px-4 py-3">Date</th>
-              <th className="px-4 py-3">PO #</th>
-              <th className="px-4 py-3">Supplier</th>
-              <th className="px-4 py-3">Status</th>
+              <th className="break-words px-2 py-3">Date</th>
+              <th className="break-words px-2 py-3">PO #</th>
+              <th className="break-words px-2 py-3">Supplier</th>
+              <th className="break-words px-2 py-3">Status</th>
               <th className="px-4 py-3 text-right">Total</th>
-              <th className="px-4 py-3">Actions</th>
+              <th className="break-words px-2 py-3">Actions</th>
             </tr>
           </thead>
           <tbody>
@@ -818,31 +877,32 @@ function PurchaseOrdersPageView() {
             ) : (
               visibleOrders.map((order) => (
                 <tr key={order.po_id} className="border-t border-[#e2e8f0]">
-                  <td className="px-4 py-3">{new Date(order.order_date).toLocaleDateString()}</td>
-                  <td className="px-4 py-3 font-mono text-slate-900">
+                  <td className="break-words px-2 py-3">{new Date(order.order_date).toLocaleDateString()}</td>
+                  <td className="px-4 py-3 text-slate-900">
                     {order.reference_no || `#${order.po_id}`}
                   </td>
-                  <td className="px-4 py-3">{order.supplier.name}</td>
-                  <td className="px-4 py-3">
+                  <td className="break-words px-2 py-3">{order.supplier.name}</td>
+                  <td className="break-words px-2 py-3">
                     <PurchaseOrderStatusBadge status={order.status} />
                   </td>
-                  <td className="px-4 py-3 text-right tabular-nums">
+                  <td className="px-2 py-3 text-right tabular-nums">
                     {peso(Number(order.total_amount))}
                   </td>
-                  <td className="px-4 py-3">
+                  <td className="break-words px-2 py-3">
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => setViewing(order)}
-                        className="rounded-md border border-[#e2e8f0] px-2 py-1 text-xs text-slate-600 hover:border-blue-600 hover:text-blue-700"
+                        onClick={() => openEditableOrderModal(order, "view")}
+                        className="rounded-md border border-[#e2e8f0] px-2 py-1 text-sm text-slate-600 hover:border-blue-600 hover:text-blue-700"
                       >
                         View
                       </button>
-                      {order.status === "issued" ? (
+                      {user?.role === "admin" && order.status === "issued" ? (
                         <button
                           type="button"
-                          onClick={() => openOrderConfirmation(order)}
-                          className="rounded-md bg-blue-600 px-3 py-1 text-xs font-semibold text-white transition hover:bg-blue-700"
+                          onClick={() => openReadOnlyOrderModal(order)}
+                          disabled={saving}
+                          className="rounded-md bg-blue-600 px-3 py-1 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           Confirm
                         </button>
@@ -863,11 +923,12 @@ function PurchaseOrdersPageView() {
         onChange={setPage}
         label="purchase orders"
       />
+      </> : null}
 
       <ConfirmDialog
         open={confirmOpen}
         title="Purchase Order Overview"
-        size="lg"
+        size="xl"
         message={
           <div className="space-y-4">
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
@@ -882,14 +943,24 @@ function PurchaseOrdersPageView() {
             </div>
             <div className="overflow-hidden rounded-xl border border-slate-200">
               <div className="border-b border-slate-200 px-4 py-3 text-xs font-semibold uppercase tracking-wide text-slate-500">Line Items</div>
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[560px] text-left text-sm">
-                  <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+              <div>
+                <table className="w-full table-fixed text-left text-sm">
+                  <colgroup>
+                    <col className="w-[22%]" />
+                    <col className="w-[14%]" />
+                    <col className="w-[16%]" />
+                    <col className="w-[14%]" />
+                    <col className="w-[17%]" />
+                    <col className="w-[17%]" />
+                  </colgroup>
+                  <thead className="bg-slate-50 uppercase tracking-wide text-slate-500">
                     <tr>
-                      <th className="px-4 py-2">Product</th>
-                      <th className="px-4 py-2 text-right">Quantity</th>
-                      <th className="px-4 py-2 text-right">Unit Price</th>
-                      <th className="px-4 py-2 text-right">Subtotal</th>
+                      <th className="whitespace-nowrap px-2 py-2">Product</th>
+                      <th className="whitespace-nowrap px-2 py-2">Category</th>
+                      <th className="whitespace-nowrap px-2 py-2">UOM / Size</th>
+                       <th className="whitespace-nowrap px-2 py-2 text-right">Quantity</th>
+                       <th className="whitespace-nowrap px-2 py-2 text-right">Unit Price (₱)</th>
+                      <th className="whitespace-nowrap px-2 py-2 text-right">Amount (₱)</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -899,10 +970,12 @@ function PurchaseOrdersPageView() {
                       const unitPrice = Number(line.unit_cost || 0);
                       return (
                         <tr key={line.product_id}>
-                          <td className="px-4 py-3 font-medium text-slate-900">{product?.name ?? "Product"}</td>
-                          <td className="px-4 py-3 text-right tabular-nums">{quantity}</td>
-                          <td className="px-4 py-3 text-right tabular-nums">{peso(unitPrice)}</td>
-                          <td className="px-4 py-3 text-right font-medium tabular-nums">{peso(quantity * unitPrice)}</td>
+                          <td className="break-words px-2 py-3 font-medium text-slate-900">{product ? baseProductLabel(product) : "Product"}</td>
+                          <td className="break-words px-2 py-3">{product ? categoryName(product.category) : "—"}</td>
+                          <td className="break-words px-2 py-3">{product ? productVariantLabel(product) : "—"}</td>
+                          <td className="px-2 py-3 text-right tabular-nums">{quantity}</td>
+                          <td className="px-2 py-3 text-right tabular-nums">{peso(unitPrice)}</td>
+                          <td className="px-2 py-3 text-right font-medium tabular-nums">{peso(quantity * unitPrice)}</td>
                         </tr>
                       );
                     })}
@@ -925,7 +998,7 @@ function PurchaseOrdersPageView() {
 
       {confirmTarget ? (
         <div className="fixed inset-0 z-[70] flex items-start justify-center overflow-y-auto bg-slate-900/50 p-4">
-          <section className="my-6 max-h-[85vh] w-full max-w-5xl overflow-y-auto overflow-x-visible rounded-2xl bg-white shadow-xl">
+          <section className="my-6 max-h-[85vh] w-full max-w-4xl overflow-y-auto rounded-2xl bg-white shadow-xl">
             <div id="printable-document" className="p-6 md:p-8">
               <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-300 pb-5">
                 <div>
@@ -951,8 +1024,8 @@ function PurchaseOrdersPageView() {
 
               <div className="overflow-visible pt-5">
                 <div className="w-full">
-                  <div className="grid grid-cols-[minmax(0,4fr)_minmax(90px,1fr)_minmax(130px,1.2fr)_minmax(130px,1.2fr)_56px] items-center gap-3 border-b border-slate-200 pb-3 text-xs font-semibold uppercase tracking-wide text-slate-500">
-                    <span>Item / Product &amp; UOM</span><span className="text-right">Qty</span><span className="text-right">Unit Price (₱)</span><span className="text-right">Amount (₱)</span><span className="text-center">Action</span>
+                  <div className="grid min-w-0 grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)_minmax(0,1.3fr)_minmax(56px,0.6fr)_minmax(0,1fr)_minmax(0,1fr)_32px] items-center gap-2 border-b border-slate-200 pb-3 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                    <span>PRODUCT</span><span>CATEGORY</span><span>UOM / SIZE</span><span className="text-right">QTY</span><span className="text-right">UNIT PRICE (₱)</span><span className="text-right">AMOUNT (₱)</span><span className="text-center">ACTION</span>
                   </div>
                   {confirmLines.map((line) => {
                     const itemKey = line.item_id;
@@ -964,35 +1037,39 @@ function PurchaseOrdersPageView() {
                     const productQuery = line.product_search.trim().toLocaleLowerCase();
                     const categoryQuery = line.category_search.trim().toLocaleLowerCase();
                     const uomQuery = line.variant_search.trim().toLocaleLowerCase();
-                    const matchingProducts = products.filter((product) => product.category === line.category_code && (!line.product_family || productFamily(product) === line.product_family) && (!uomQuery || `${productVariantLabel(product)} ${product.name} ${product.sku} ${product.uom}`.toLocaleLowerCase().includes(uomQuery)));
+                    const selectedKeys = new Set(confirmLines.flatMap((selectedLine) => {
+                      if (selectedLine.item_id === itemKey || !selectedLine.product_id) return [];
+                      const selectedProduct = products.find((product) => product.product_id === selectedLine.product_id);
+                      return selectedProduct ? [purchaseOrderLineKey(selectedProduct)] : [];
+                    }));
+                    const matchingProducts = confirmationSupplierProducts.filter((product) => !selectedKeys.has(purchaseOrderLineKey(product)) && (!line.category_code || product.category === line.category_code) && (!line.product_family || baseProductLabel(product) === line.product_family) && (!uomQuery || `${productVariantLabel(product)} ${product.name} ${product.sku} ${product.uom}`.toLocaleLowerCase().includes(uomQuery)));
                     return (
-                      <div key={itemKey} className="grid grid-cols-[minmax(0,4fr)_minmax(90px,1fr)_minmax(130px,1.2fr)_minmax(130px,1.2fr)_56px] items-center gap-3 border-b border-slate-100 py-3">
-                        <div className="grid grid-cols-3 gap-2">
+                      <div key={itemKey} className="grid min-w-0 grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)_minmax(0,1.3fr)_minmax(56px,0.6fr)_minmax(0,1fr)_minmax(0,1fr)_32px] items-center gap-2 border-b border-slate-100 py-3">
                           <div className="relative min-w-0">
                             <span className="sr-only">Product</span>
-                            <input aria-label="Product" role="combobox" aria-expanded={activeConfirmDropdown === productKey} autoComplete="off" placeholder="Product" value={line.product_search} className="w-full rounded-md border border-slate-300 px-2 py-2 text-sm" onFocus={() => setActiveConfirmDropdown(productKey)} onChange={(event) => { updateConfirmationLine(itemKey, { product_id: 0, product_code: "", product_family: "", product_search: event.target.value, category_code: "", category_search: "", variant_search: "", unit_cost: "" }); setActiveConfirmDropdown(productKey); }} />
-                            {activeConfirmDropdown === productKey ? <div className="absolute left-0 top-full z-50 mt-1 max-h-52 w-48 overflow-y-auto rounded-md border border-slate-200 bg-white py-1 shadow-xl">{productFamilies.filter((family) => !productQuery || family.toLocaleLowerCase().includes(productQuery)).map((family) => <button key={family} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => selectConfirmationFamily(itemKey, family)} className="block w-full px-3 py-2 text-left text-sm hover:bg-blue-50">{family}</button>)}</div> : null}
+                            <input aria-label="Product" role="combobox" aria-expanded={activeConfirmDropdown === productKey} aria-controls={`confirm-options-${productKey}`} autoComplete="off" placeholder="Product" value={line.product_search} className="w-full rounded-md border border-slate-300 px-2 py-2 text-sm" onFocus={() => setActiveConfirmDropdown(productKey)} onChange={(event) => { updateConfirmationLine(itemKey, { product_id: 0, product_code: "", product_family: "", product_search: event.target.value, category_code: "", category_search: "", variant_search: "", unit_cost: "" }); setActiveConfirmDropdown(productKey); }} />
+                            {activeConfirmDropdown === productKey ? <div id={`confirm-options-${productKey}`} role="listbox" className="absolute left-0 top-full z-50 mt-1 max-h-52 w-full overflow-y-auto rounded-md border border-slate-200 bg-white py-1 shadow-xl">{Array.from(new Set(confirmationSupplierProducts.map(baseProductLabel))).filter((label) => !productQuery || label.toLocaleLowerCase().includes(productQuery) || confirmationSupplierProducts.some((product) => baseProductLabel(product) === label && product.name.toLocaleLowerCase().includes(productQuery))).map((label) => <button key={label} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => selectConfirmationFamily(itemKey, label)} className="block w-full px-3 py-2 text-left text-sm hover:bg-blue-50">{label}</button>)}</div> : null}
                           </div>
                           <div className="relative min-w-0">
                             <span className="sr-only">Category</span>
-                            <input aria-label="Category" role="combobox" aria-expanded={activeConfirmDropdown === categoryKey} autoComplete="off" placeholder="Category" value={line.category_search} className="w-full rounded-md border border-slate-300 px-2 py-2 text-sm" onFocus={() => setActiveConfirmDropdown(categoryKey)} onChange={(event) => { updateConfirmationLine(itemKey, { product_id: 0, product_code: "", product_family: "", product_search: "", category_code: "", category_search: event.target.value, variant_search: "", unit_cost: "" }); setActiveConfirmDropdown(categoryKey); }} />
-                            {activeConfirmDropdown === categoryKey ? <div className="absolute left-0 top-full z-50 mt-1 max-h-52 w-48 overflow-y-auto rounded-md border border-slate-200 bg-white py-1 shadow-xl">{categories.filter((category) => !categoryQuery || `${category.name} ${category.code}`.toLocaleLowerCase().includes(categoryQuery)).map((category) => <button key={category.category_id} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => selectConfirmationCategory(itemKey, category.code)} className="block w-full px-3 py-2 text-left text-sm hover:bg-blue-50">{category.name}</button>)}</div> : null}
+                            <input aria-label="Category" role="combobox" aria-expanded={activeConfirmDropdown === categoryKey} aria-controls={`confirm-options-${categoryKey}`} autoComplete="off" placeholder="Category" value={line.category_search} className="w-full rounded-md border border-slate-300 px-2 py-2 text-sm" onFocus={() => setActiveConfirmDropdown(categoryKey)} onChange={(event) => { updateConfirmationLine(itemKey, { product_id: 0, product_code: "", product_family: "", product_search: "", category_code: "", category_search: event.target.value, variant_search: "", unit_cost: "" }); setActiveConfirmDropdown(categoryKey); }} />
+                            {activeConfirmDropdown === categoryKey ? <div id={`confirm-options-${categoryKey}`} role="listbox" className="absolute left-0 top-full z-50 mt-1 max-h-52 w-48 overflow-y-auto rounded-md border border-slate-200 bg-white py-1 shadow-xl">{categories.filter((category) => confirmationSupplierCategoryCodes.has(category.code) && (!categoryQuery || `${category.name} ${category.code}`.toLocaleLowerCase().includes(categoryQuery))).map((category) => <button key={category.category_id} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => selectConfirmationCategory(itemKey, category.code)} className="block w-full px-3 py-2 text-left text-sm hover:bg-blue-50">{category.code.toLocaleLowerCase() === "cylinder" ? "Cylinder" : category.name}</button>)}</div> : null}
                           </div>
                           <div className="relative min-w-0">
                             <span className="sr-only">UOM / Size</span>
-                            <input aria-label="UOM / Size" role="combobox" aria-expanded={activeConfirmDropdown === uomKey} autoComplete="off" disabled={!line.category_code} placeholder="UOM / Size" value={line.variant_search} className="w-full rounded-md border border-slate-300 px-2 py-2 text-sm disabled:bg-slate-100" onFocus={() => setActiveConfirmDropdown(uomKey)} onChange={(event) => { updateConfirmationLine(itemKey, { product_id: 0, product_code: "", variant_search: event.target.value, unit_cost: "" }); setActiveConfirmDropdown(uomKey); }} />
-                            {activeConfirmDropdown === uomKey && line.category_code ? <div className="absolute left-0 top-full z-50 mt-1 max-h-52 w-64 overflow-y-auto rounded-md border border-slate-200 bg-white py-1 shadow-xl">{matchingProducts.map((product) => <button key={product.product_id} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => selectConfirmationProduct(itemKey, product)} className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm hover:bg-blue-50"><span>{productVariantLabel(product)}</span><span className="text-xs text-slate-500">{product.sku}</span></button>)}</div> : null}
+                            <input aria-label="UOM / Size" role="combobox" aria-expanded={activeConfirmDropdown === uomKey} aria-controls={`confirm-options-${uomKey}`} autoComplete="off" disabled={!line.category_code} placeholder="UOM / Size" value={line.variant_search} className="w-full rounded-md border border-slate-300 px-2 py-2 text-sm disabled:bg-slate-100" onFocus={() => setActiveConfirmDropdown(uomKey)} onChange={(event) => { updateConfirmationLine(itemKey, { product_id: 0, product_code: "", variant_search: event.target.value, unit_cost: "" }); setActiveConfirmDropdown(uomKey); }} />
+                            {activeConfirmDropdown === uomKey && line.category_code ? <div id={`confirm-options-${uomKey}`} role="listbox" className="absolute left-0 top-full z-50 mt-1 max-h-52 w-64 overflow-y-auto rounded-md border border-slate-200 bg-white py-1 shadow-xl">{matchingProducts.map((product) => <button key={product.product_id} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => selectConfirmationProduct(itemKey, product)} className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm hover:bg-blue-50"><span>{productVariantLabel(product)}</span><span className="text-xs text-slate-500">{product.sku}</span></button>)}</div> : null}
                           </div>
-                        </div>
                         <span className="text-right tabular-nums"><input aria-label="Quantity" type="number" min="1" step="1" value={line.quantity} onChange={(event) => updateConfirmationLine(itemKey, { quantity: event.target.value })} className="no-print w-full rounded-md border border-slate-300 px-2 py-2 text-right tabular-nums" /><span className="print-only">{line.quantity}</span></span>
-                        <span className="text-right tabular-nums"><input aria-label="Unit price" type="number" min="0" step="0.01" value={line.unit_cost} onChange={(event) => updateConfirmationLine(itemKey, { unit_cost: event.target.value })} className="no-print w-full rounded-md border border-slate-300 px-2 py-2 text-right tabular-nums" /><span className="print-only">{peso(unitPrice)}</span></span>
+                        <span className="relative block text-right tabular-nums"><span aria-hidden="true" className="no-print pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-slate-500">₱</span><input aria-label="Unit price" type="number" min="0" step="0.01" value={line.unit_cost} onChange={(event) => updateConfirmationLine(itemKey, { unit_cost: event.target.value })} className="no-print w-full rounded-md border border-slate-300 py-2 pl-5 pr-2 text-right tabular-nums" /><span className="print-only">{peso(unitPrice)}</span></span>
                         <span className="text-right font-medium tabular-nums">{peso((Number.isFinite(quantity) ? quantity : 0) * (Number.isFinite(unitPrice) ? unitPrice : 0))}</span>
-                        <button type="button" aria-label="Remove item" title="Remove item" onClick={() => setConfirmLines((current) => current.filter((row) => row.item_id !== itemKey))} className="no-print mx-auto flex h-8 w-8 items-center justify-center rounded-md border border-slate-300 text-slate-600 hover:border-red-400 hover:text-red-600">×</button>
+                        <button type="button" aria-label="Remove item" title="Remove item" disabled={confirmLines.length <= 1} onClick={() => setConfirmLines((current) => current.length <= 1 ? current : current.filter((row) => row.item_id !== itemKey))} className="no-print mx-auto flex h-8 w-8 items-center justify-center rounded-md border border-slate-300 text-slate-600 hover:border-red-400 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40">×</button>
                       </div>
                     );
                   })}
                 </div>
               </div>
+              <button type="button" onClick={addConfirmationLine} className="no-print mt-3 text-sm font-semibold text-blue-700 hover:text-blue-800">+ Add line</button>
               <div className="mt-4 flex justify-end border-t border-slate-200 pt-4 text-base font-bold text-slate-900">
                 <span className="mr-6">Total</span><span className="tabular-nums">{peso(confirmationTotal)}</span>
               </div>
@@ -1001,7 +1078,9 @@ function PurchaseOrdersPageView() {
             <div className="no-print flex flex-wrap justify-end gap-3 border-t border-slate-200 bg-slate-50 px-6 py-4 md:px-8">
               <button type="button" onClick={() => window.print()} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100">Print</button>
               <button type="button" onClick={() => setConfirmTarget(null)} disabled={saving} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50">Close</button>
-              <button type="button" onClick={confirmOrder} disabled={saving} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50">{saving ? "Confirming…" : "Confirm Order"}</button>
+              {confirmModalMode === "create" ? (
+                <button type="button" onClick={confirmOrder} disabled={saving} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50">{saving ? "Confirming…" : "Confirm Order"}</button>
+              ) : null}
             </div>
           </section>
         </div>
@@ -1030,7 +1109,7 @@ function PurchaseOrdersPageView() {
 
       {viewing ? (
         <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/50 p-4">
-          <div className="my-8 w-full max-w-2xl rounded-2xl bg-white shadow-xl">
+          <div className="my-8 w-full max-w-4xl rounded-2xl bg-white shadow-xl">
             <div id="printable-document" className="p-8">
               <div className="flex items-start justify-between border-b border-slate-300 pb-4">
                 <div>
@@ -1090,35 +1169,39 @@ function PurchaseOrdersPageView() {
                 </div>
               </div>
 
-              <div className="overflow-x-auto">
-                <table className="my-4 w-full min-w-[420px] text-sm">
+              <div className="min-w-0">
+                <table className="my-4 w-full min-w-0 table-auto text-sm">
                   <thead>
-                    <tr className="border-b border-slate-300 text-left text-[11px] uppercase tracking-wide text-slate-500">
-                      <th className="pb-2">Item</th>
-                      <th className="pb-2 text-right">Qty</th>
-                      <th className="pb-2 text-right">Unit Price</th>
-                      <th className="pb-2 text-right">Amount</th>
+                    <tr className="border-b border-slate-300 text-left text-xs uppercase tracking-wide text-slate-500">
+                      <th className="w-[24%] pb-2 pr-3">Product</th>
+                      <th className="w-[17%] pb-2 pr-3">Category</th>
+                      <th className="w-[14%] pb-2 pr-3">UOM / Size</th>
+                      <th className="w-[9%] pb-2 text-right">Qty</th>
+                      <th className="w-[18%] pb-2 text-right whitespace-nowrap">Unit Price (₱)</th>
+                      <th className="w-[18%] pb-2 text-right whitespace-nowrap">Amount</th>
                     </tr>
                   </thead>
                   <tbody>
                     {viewing.items.map((item, i) => (
                       <tr key={i} className="border-b border-slate-200">
-                        <td className="py-2">{item.product.name}</td>
-                        <td className="py-2 text-right tabular-nums">
+                        <td className="py-2 pr-3 break-words">{purchaseOrderBaseProductName(item.product)}</td>
+                        <td className="py-2 pr-3 break-words">{item.product.category === "cylinder" ? "Cylinder" : categories.find((category) => category.code === item.product.category)?.name ?? item.product.category}</td>
+                        <td className="py-2 pr-3 break-words">{item.product.name.match(/\d+(?:\.\d+)?\s*(?:kg|m)\b/i)?.[0]?.replace(/\s+/g, "").toLowerCase() ?? (item.product.uom.toLowerCase() === "pcs" ? "PCS" : item.product.uom.toUpperCase())}</td>
+                        <td className="whitespace-nowrap py-2 text-right tabular-nums">
                           {item.quantity}
                         </td>
-                        <td className="py-2 text-right tabular-nums">
+                        <td className="whitespace-nowrap py-2 text-right tabular-nums">
                           {peso(Number(item.unit_cost))}
                         </td>
-                        <td className="py-2 text-right tabular-nums">
+                        <td className="whitespace-nowrap py-2 text-right tabular-nums">
                           {peso(item.quantity * Number(item.unit_cost))}
                         </td>
                       </tr>
                     ))}
                   </tbody>
                   <tfoot>
-                    <tr className="text-base font-bold">
-                      <td className="pt-3" colSpan={3}>
+                    <tr className="text-sm font-semibold">
+                      <td className="pt-3" colSpan={5}>
                         Total
                       </td>
                       <td className="pt-3 text-right tabular-nums">
@@ -1131,15 +1214,9 @@ function PurchaseOrdersPageView() {
 
             </div>
 
-            <div className="no-print flex flex-wrap gap-2 border-t border-[#e2e8f0] p-4">
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700"
-              >
-                Print
-              </button>
-              {viewing.status === "issued" ? (
+            {error ? <p role="alert" className="border-t border-red-100 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p> : null}
+            <div className="no-print flex flex-wrap items-center justify-between gap-2 border-t border-[#e2e8f0] p-4">
+              {user?.role === "admin" && viewing.status === "issued" ? (
                 <button
                   type="button"
                   onClick={() => setCancelTarget(viewing)}
@@ -1148,13 +1225,26 @@ function PurchaseOrdersPageView() {
                   Cancel Order
                 </button>
               ) : null}
-              <button
-                type="button"
-                onClick={() => setViewing(null)}
-                className="ml-auto rounded-lg border border-[#e2e8f0] px-4 py-2 text-sm text-slate-600"
-              >
-                Close
-              </button>
+              <div className="ml-auto flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setViewing(null)}
+                  disabled={saving}
+                  className="rounded-lg border border-[#e2e8f0] px-4 py-2 text-sm text-slate-600"
+                >
+                  Close
+                </button>
+                {user?.role === "admin" && viewing.status === "issued" ? (
+                  <button
+                    type="button"
+                    onClick={confirmViewedOrder}
+                    disabled={saving}
+                    className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700"
+                  >
+                    {saving ? "Confirming…" : "Confirm Order"}
+                  </button>
+                ) : null}
+              </div>
             </div>
           </div>
         </div>
@@ -1164,9 +1254,5 @@ function PurchaseOrdersPageView() {
 }
 
 export default function PurchaseOrdersPage() {
-  return (
-    <AdminOnly>
-      <PurchaseOrdersPageView />
-    </AdminOnly>
-  );
+  return <PurchaseOrdersPageView />;
 }

@@ -73,8 +73,12 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     }
     const cylinderFeeRate = Number.isFinite(settings.cylinderFee) ? settings.cylinderFee : 150;
     const subtotal = Number(delivery.items.reduce((sum, item) => sum + Number(item.product.selling_price) * item.quantity, 0).toFixed(2));
+    const bulkDiscount = Number(delivery.items.reduce((sum, item) =>
+      sum + (cylinderCodes.has(item.product.category) && item.quantity >= settings.bulkDiscountThreshold
+        ? Number(item.product.selling_price) * item.quantity * settings.bulkDiscountRate / 100
+        : 0), 0).toFixed(2));
     const cylinderFee = Number(((maxReturnedCylinders - emptyCylindersReturned) * cylinderFeeRate).toFixed(2));
-    const total = Number((subtotal + cylinderFee).toFixed(2));
+    const total = Number((subtotal + cylinderFee - bulkDiscount).toFixed(2));
     if (amountReceived < total) {
       return NextResponse.json({ error: "Amount received is less than the total amount due." }, { status: 400 });
     }
@@ -160,6 +164,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         user_id: session.user_id,
         subtotal,
         cylinder_fee: cylinderFee,
+        discount_amount: bulkDiscount,
         vat_amount: vat,
         total_amount: total,
         payment_method: delivery.payment_method === "gcash" ? "gcash" : "cash",
