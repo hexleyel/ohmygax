@@ -40,10 +40,6 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
         { status: 409 },
       );
     }
-    const isCylinder = body.isCylinder ?? body.is_cylinder;
-    if (isCylinder !== undefined && typeof isCylinder !== "boolean") {
-      return NextResponse.json({ error: "Is Cylinder Category must be true or false." }, { status: 400 });
-    }
 
     const nextStatus = body.status ?? existing.status;
     if (nextStatus !== "active" && nextStatus !== "archived") {
@@ -67,7 +63,6 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
       where: { category_id },
       data: {
         name: nextName,
-        is_cylinder: isCylinder ?? existing.is_cylinder,
         status: nextStatus,
       },
     });
@@ -87,7 +82,6 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
       success: true,
       category: serialize({
         ...updated,
-        isCylinder: updated.is_cylinder,
         isArchived: updated.status === "archived",
       }),
     });

@@ -13,7 +13,6 @@ type Category = {
   category_id: number;
   code: string;
   name: string;
-  is_cylinder: boolean;
   isArchived: boolean;
   status: string;
   product_count: number;
@@ -28,7 +27,6 @@ function CategoriesPageView() {
   const [showArchive, setShowArchive] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [name, setName] = useState("");
-  const [isCylinder, setIsCylinder] = useState(false);
   const [search, setSearch] = useState("");
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
@@ -61,14 +59,12 @@ function CategoriesPageView() {
     setShowForm(false);
     setEditingId(null);
     setName("");
-    setIsCylinder(false);
     setError("");
   }
 
   function startAdd() {
     setEditingId(null);
     setName("");
-    setIsCylinder(false);
     setError("");
     setSuccess("");
     setShowForm(true);
@@ -77,7 +73,6 @@ function CategoriesPageView() {
   function startEdit(category: Category) {
     setEditingId(category.category_id);
     setName(category.name);
-    setIsCylinder(category.is_cylinder);
     setError("");
     setSuccess("");
     setShowForm(true);
@@ -102,7 +97,6 @@ function CategoriesPageView() {
     try {
       const data = {
         name: name.trim(),
-        isCylinder: Boolean(isCylinder),
       };
       if (editingId) await updateCategory(editingId, data);
       else await createCategory(data);
@@ -202,12 +196,6 @@ function CategoriesPageView() {
               <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Category Name</span>
               <input autoFocus required className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-slate-900" value={name} onChange={(event) => setName(event.target.value)} />
             </label>
-            <div className="grid gap-3 self-end">
-              <label className="flex min-h-11 items-center gap-3 rounded-lg border border-[#e2e8f0] px-3 py-2">
-                <input type="checkbox" checked={isCylinder} onChange={(event) => setIsCylinder(event.target.checked)} />
-                <span className="text-sm font-medium">Is Cylinder Category</span>
-              </label>
-            </div>
           </div>
           {error ? <p role="alert" className="mt-3 text-sm text-red-600">{error}</p> : null}
           <div className="mt-4 flex gap-3">
@@ -229,20 +217,18 @@ function CategoriesPageView() {
           <thead className="bg-[#f1f5f9] text-slate-500">
             <tr>
               <th className="px-4 py-3">Category Name</th>
-              <th className="px-4 py-3 text-center">Cylinder</th>
               <th className="px-4 py-3">Products</th>
               <th className="px-4 py-3">Actions</th>
             </tr>
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan={4} className="px-4 py-6 text-center text-slate-500">Loading…</td></tr>
+              <tr><td colSpan={3} className="px-4 py-6 text-center text-slate-500">Loading…</td></tr>
             ) : filteredCategories.length === 0 ? (
-              <tr><td colSpan={4} className="px-4 py-6 text-center text-slate-500">{search ? "No matching categories." : "No categories yet."}</td></tr>
+              <tr><td colSpan={3} className="px-4 py-6 text-center text-slate-500">{search ? "No matching categories." : "No categories yet."}</td></tr>
             ) : filteredCategories.map((category) => (
               <tr key={category.category_id} className="border-t border-[#e2e8f0]">
                 <td className="px-4 py-3 font-medium">{category.name}</td>
-                <td className="px-4 py-3 text-center"><BooleanBadge value={category.is_cylinder} /></td>
                 <td className="px-4 py-3 tabular-nums">{category.product_count}</td>
                 <td className="px-4 py-3">
                   <div className="flex gap-2">
@@ -297,12 +283,11 @@ function CategoriesPageView() {
             {archiveError && !archiveTarget ? <p role="alert" className="mt-4 text-sm text-red-600">{archiveError}</p> : null}
             <div className="mt-4 overflow-x-auto rounded-xl border border-slate-200">
               <table className="min-w-full text-left text-sm">
-                <thead className="bg-slate-50 text-slate-500"><tr><th className="px-4 py-3">Category Name</th><th className="px-4 py-3 text-center">Cylinder</th><th className="px-4 py-3">Products</th><th className="px-4 py-3">Action</th></tr></thead>
+                <thead className="bg-slate-50 text-slate-500"><tr><th className="px-4 py-3">Category Name</th><th className="px-4 py-3">Products</th><th className="px-4 py-3">Action</th></tr></thead>
                 <tbody>
-                  {archiveLoading ? <tr><td colSpan={4} className="px-4 py-6 text-center text-slate-500">Loading archive…</td></tr> : archivedCategories.length === 0 ? <tr><td colSpan={4} className="px-4 py-6 text-center text-slate-500">No archived categories.</td></tr> : archivedCategories.map((category) => (
+                  {archiveLoading ? <tr><td colSpan={3} className="px-4 py-6 text-center text-slate-500">Loading archive…</td></tr> : archivedCategories.length === 0 ? <tr><td colSpan={3} className="px-4 py-6 text-center text-slate-500">No archived categories.</td></tr> : archivedCategories.map((category) => (
                     <tr key={category.category_id} className="border-t border-slate-100">
                       <td className="px-4 py-3 font-medium text-slate-900">{category.name}</td>
-                      <td className="px-4 py-3 text-center"><BooleanBadge value={category.is_cylinder} /></td>
                       <td className="px-4 py-3 tabular-nums">{category.product_count}</td>
                       <td className="px-4 py-3"><button type="button" disabled={restoreBusyId === category.category_id} onClick={() => { setArchiveError(""); setRestoreTarget(category); }} className="rounded-md border border-emerald-200 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50">Restore</button></td>
                     </tr>
@@ -325,14 +310,6 @@ function CategoriesPageView() {
         onCancel={() => { if (restoreBusyId === null) setRestoreTarget(null); }}
       />
     </div>
-  );
-}
-
-function BooleanBadge({ value }: { value: boolean }) {
-  return value ? (
-    <span className="rounded-full bg-blue-600/15 px-2 py-0.5 text-[10px] font-semibold uppercase text-blue-700">YES</span>
-  ) : (
-    <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-500">NO</span>
   );
 }
 

@@ -1,7 +1,5 @@
 type CategoryPayload = {
   name?: string;
-  isCylinder?: boolean;
-  is_cylinder?: boolean;
   status?: string;
 };
 
@@ -29,7 +27,7 @@ export async function listCategories(filters: Record<string, string> = {}) {
   const data = await readResponse(res);
   if (!res.ok) throw new Error(responseError(data, "Failed to load categories"));
   if (!Array.isArray(data)) {
-    if (Object.keys(data).length === 0) return [];
+    if (typeof data === "object" && data !== null && Object.keys(data).length === 0) return [];
     throw new Error(responseError(data, "The categories response was not valid JSON data."));
   }
   return data;

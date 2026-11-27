@@ -78,7 +78,9 @@ function SettingsPageInner() {
         safeSettings = {
           ...DEFAULT_SETTINGS,
           ...Object.fromEntries(
-            Object.entries(result).map(([key, value]) => [key, String(value ?? "")]),
+            Object.entries(result)
+              .filter(([key]) => key !== "default_markup_pct")
+              .map(([key, value]) => [key, String(value ?? "")]),
           ),
         };
       }
@@ -307,12 +309,17 @@ function SettingsPageInner() {
     setSettingsSaveBusy(true);
     setSettingsSaveError("");
     try {
-      const result: unknown = await updateSettings(settingsDraft);
+      const settingsToSave = Object.fromEntries(
+        Object.entries(settingsDraft).filter(([key]) => key !== "default_markup_pct"),
+      );
+      const result: unknown = await updateSettings(settingsToSave);
       const savedSettings = result && typeof result === "object" && !Array.isArray(result)
         ? {
             ...DEFAULT_SETTINGS,
             ...Object.fromEntries(
-              Object.entries(result).map(([key, value]) => [key, String(value ?? "")]),
+              Object.entries(result)
+                .filter(([key]) => key !== "default_markup_pct")
+                .map(([key, value]) => [key, String(value ?? "")]),
             ),
           }
         : { ...settingsDraft };
@@ -571,11 +578,6 @@ function SettingsPageInner() {
                     onChange={(v) => setSettingsDraft({ ...settingsDraft, vat_rate: v })}
                   />
                   <SettingField
-                    label="Default Markup (%)"
-                    value={settingsDraft.default_markup_pct}
-                    onChange={(v) => setSettingsDraft({ ...settingsDraft, default_markup_pct: v })}
-                  />
-                  <SettingField
                     label="Cylinder Exchange Fee (₱)"
                     value={settingsDraft.cylinder_exchange_fee}
                     onChange={(v) => setSettingsDraft({ ...settingsDraft, cylinder_exchange_fee: v })}
@@ -608,7 +610,6 @@ function SettingsPageInner() {
               </div>
               <div className="rounded-lg border border-dashed border-[#e2e8f0] p-3 text-xs text-slate-500">
                 <p className="mb-2 font-semibold uppercase text-slate-600">Current Values</p>
-                <p>DEFAULT MARKUP · {settings.default_markup_pct}%</p>
                 <p>CURRENT VAT · {settings.vat_rate}%</p>
                 <p>CYLINDER EXCHANGE FEE · ₱{settings.cylinder_exchange_fee}</p>
                 <p>

@@ -9,6 +9,7 @@ import { cylinderCategoryCodes } from "@/lib/categories";
 import { consumeStockTiers, stockTierQuantities } from "@/lib/stockTiers";
 import { loadSettings } from "@/lib/settings";
 import { calculateVatAmount } from "@/lib/calc";
+import { isCylinderProduct } from "@/lib/productCategories";
 import type { Prisma } from "@/generated/prisma/client";
 
 type RouteParams = { params: Promise<{ id: string }> };
@@ -66,7 +67,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       );
     }
     const cylinderCodes = await cylinderCategoryCodes();
-    const cylinderItems = delivery.items.filter((item) => cylinderCodes.has(item.product.category));
+    const cylinderItems = delivery.items.filter((item) => isCylinderProduct(item.product, cylinderCodes));
     const maxReturnedCylinders = cylinderItems.reduce((sum, item) => sum + item.quantity, 0);
     if (emptyCylindersReturned > maxReturnedCylinders) {
       return NextResponse.json({ error: `Returned cylinders cannot exceed the ${maxReturnedCylinders} cylinders in this delivery.` }, { status: 400 });
@@ -74,11 +75,12 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     const cylinderFeeRate = Number.isFinite(settings.cylinderFee) ? settings.cylinderFee : 150;
     const subtotal = Number(delivery.items.reduce((sum, item) => sum + Number(item.product.selling_price) * item.quantity, 0).toFixed(2));
     const bulkDiscount = Number(delivery.items.reduce((sum, item) =>
-      sum + (cylinderCodes.has(item.product.category) && item.quantity >= settings.bulkDiscountThreshold
+      sum + (isCylinderProduct(item.product, cylinderCodes) && item.quantity >= settings.bulkDiscountThreshold
         ? Number(item.product.selling_price) * item.quantity * settings.bulkDiscountRate / 100
         : 0), 0).toFixed(2));
     const cylinderFee = Number(((maxReturnedCylinders - emptyCylindersReturned) * cylinderFeeRate).toFixed(2));
-    const total = Number((subtotal + cylinderFee - bulkDiscount).toFixed(2));
+    const deliveryFee = Number(cylinderItems.reduce((sum, item) => sum + item.quantity * 15, 0).toFixed(2));
+    const total = Number((subtotal + cylinderFee + deliveryFee - bulkDiscount).toFixed(2));
     if (amountReceived < total) {
       return NextResponse.json({ error: "Amount received is less than the total amount due." }, { status: 400 });
     }
@@ -92,7 +94,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       // requests can't both pass the check above and both deduct stock.
       const guarded = await tx.delivery.updateMany({
         where: { delivery_id, status: { in: ["pending", "in_transit"] } },
-        data: { status: "completed", completed_at: new Date(), session_id: currentShift.session_id, total_amount: total },
+        data: { status: "completed", completed_at: new Date(), session_id: currentShift.session_id, total_amount: total, delivery_fee: deliveryFee },
       });
       if (guarded.count === 0) {
         throw new ConflictError("Delivery is no longer completable");
@@ -101,7 +103,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       let cylindersLeftToReturn = emptyCylindersReturned;
 
       for (const item of delivery.items) {
-        const isCylinder = cylinderCodes.has(item.product.category);
+        const isCylinder = isCylinderProduct(item.product, cylinderCodes);
 
         const currentStock = await tx.product.findUniqueOrThrow({
           where: { product_id: item.product_id },

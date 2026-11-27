@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { listProducts } from "@/utils/api-services/productService";
 import AdminOnly from "@/components/AdminOnly";
+import { compareProductDisplayOrder } from "@/lib/productDisplayOrder";
 
 type Product = {
   product_id: number;
@@ -59,7 +60,9 @@ function StockMonitorPageView() {
     { value: "out", label: "Out", count: counts.out },
   ] as const;
 
-  const filtered = products.filter((p) => filter === "all" || statusOf(p) === filter);
+  const filtered = products
+    .filter((p) => filter === "all" || statusOf(p) === filter)
+    .sort(compareProductDisplayOrder);
 
   return (
     <div className="min-h-screen bg-slate-50 p-6 text-slate-900">

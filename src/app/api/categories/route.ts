@@ -61,10 +61,6 @@ export async function POST(req: NextRequest) {
     if (!name) {
       return NextResponse.json({ error: "Category name is required." }, { status: 400 });
     }
-    const isCylinder = body.isCylinder ?? body.is_cylinder;
-    if (isCylinder !== undefined && typeof isCylinder !== "boolean") {
-      return NextResponse.json({ error: "Is Cylinder Category must be true or false." }, { status: 400 });
-    }
     const status = body.status ?? "active";
     if (status !== "active" && status !== "archived") {
       return NextResponse.json({ error: "Status must be active or archived." }, { status: 400 });
@@ -90,7 +86,6 @@ export async function POST(req: NextRequest) {
       data: {
         code,
         name,
-        is_cylinder: isCylinder ?? false,
         status,
       },
     });

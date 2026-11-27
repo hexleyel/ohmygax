@@ -5,6 +5,20 @@ export function normalizeBinLocation(value: unknown): string | null {
   return value.trim().toUpperCase() || null;
 }
 
+/** Legacy placeholder IDs created automatically before products were assigned real racks. */
+export function isGeneratedProductPlaceholder(value: unknown): boolean {
+  return typeof value === "string" && /^BIN-PRODUCT-\d+-\d+$/i.test(value.trim());
+}
+
+/** Return the first real bin, ignoring legacy auto-generated placeholders. */
+export function realBinLocation(...values: unknown[]): string | null {
+  for (const value of values) {
+    const location = normalizeBinLocation(value);
+    if (location && !isGeneratedProductPlaceholder(location)) return location;
+  }
+  return null;
+}
+
 export function isBinLocation(value: string) {
   return /^[A-Z0-9]+(?:-[A-Z0-9]+){2,}$/.test(value);
 }

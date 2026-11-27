@@ -10,7 +10,6 @@ import {
 } from "@/utils/api-services/productService";
 import { listCategories } from "@/utils/api-services/categoryService";
 import { listUoms } from "@/utils/api-services/uomService";
-import { getSettings } from "@/utils/api-services/settingsService";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import AdminOnly from "@/components/AdminOnly";
 import Pagination, { clampPage, pageSlice } from "@/components/Pagination";
@@ -22,7 +21,6 @@ type Product = {
   category: string;
   uom: string;
   base_price: number;
-  margin_pct: number;
   selling_price: number;
   stock_qty: number;
   full_qty: number;
@@ -33,7 +31,7 @@ type Product = {
   status: string;
 };
 
-type Category = { category_id: number; code: string; name: string; is_cylinder: boolean };
+type Category = { category_id: number; code: string; name: string };
 type Uom = { uom_id: number; code: string; name: string };
 
 /** Newest products only — the full catalogue lives in Stock Monitor. */
@@ -41,7 +39,6 @@ const emptyForm = {
   name: "",
   category: "",
   uom: "pcs",
-  margin_pct: "10",
   base_price: "",
   min_stock: "",
 };
@@ -50,7 +47,6 @@ function ProductsPageView() {
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [uoms, setUoms] = useState<Uom[]>([]);
-  const [defaultMarkup, setDefaultMarkup] = useState("10");
   const [archivedProducts, setArchivedProducts] = useState<Product[]>([]);
   const [showArchive, setShowArchive] = useState(false);
   const [search, setSearch] = useState("");
@@ -106,9 +102,6 @@ function ProductsPageView() {
       setUoms(rows);
       setForm((f) => (f.uom ? f : { ...f, uom: rows[0]?.code ?? "" }));
     });
-    getSettings().then((settings) => {
-      setDefaultMarkup(settings.default_markup_pct || "10");
-    });
   }, []);
 
   useEffect(() => {
@@ -136,7 +129,7 @@ function ProductsPageView() {
 
   function startAdd() {
     setEditingId(null);
-    setForm({ ...emptyForm, category: categories[0]?.code ?? "", margin_pct: defaultMarkup });
+    setForm({ ...emptyForm, category: categories[0]?.code ?? "" });
     setError("");
     setShowForm(true);
   }
@@ -148,7 +141,6 @@ function ProductsPageView() {
       name: product.name,
       category: product.category,
       uom: product.uom,
-      margin_pct: String(product.margin_pct),
       min_stock: String(product.min_stock),
     });
     setError("");

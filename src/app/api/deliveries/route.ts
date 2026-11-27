@@ -8,6 +8,7 @@ import { loadSettings } from "@/lib/settings";
 import { cylinderCategoryCodes } from "@/lib/categories";
 import { normalizePhMobile, PH_MOBILE_HINT } from "@/lib/validation";
 import { calculateVatAmount } from "@/lib/calc";
+import { isCylinderProduct } from "@/lib/productCategories";
 
 export async function GET(req: NextRequest) {
   try {
@@ -121,7 +122,7 @@ export async function POST(req: NextRequest) {
     const productMap = new Map(products.map((product) => [product.product_id, product]));
     const lineData = items.map((item) => {
       const product = productMap.get(item.product_id)!;
-      const isCylinder = cylinderCodes.has(product.category);
+      const isCylinder = isCylinderProduct(product, cylinderCodes);
       const withoutQty = item.without_cylinder_qty || 0;
       if (!Number.isInteger(withoutQty) || withoutQty < 0 || withoutQty > item.quantity || (!isCylinder && withoutQty > 0)) {
         throw new Error(`Invalid without-cylinder quantity for ${product.name}.`);
@@ -145,14 +146,15 @@ export async function POST(req: NextRequest) {
     const subtotal = Number(items.reduce((sum, item) => sum + item.quantity * (priceMap.get(item.product_id) || 0), 0).toFixed(2));
     const bulkDiscount = Number(items.reduce((sum, item) => {
       const product = productMap.get(item.product_id)!;
-      return sum + (cylinderCodes.has(product.category) && item.quantity >= settings.bulkDiscountThreshold
+      return sum + (isCylinderProduct(product, cylinderCodes) && item.quantity >= settings.bulkDiscountThreshold
         ? item.quantity * (priceMap.get(item.product_id) || 0) * settings.bulkDiscountRate / 100
         : 0);
     }, 0).toFixed(2));
     const cylinderFees = Number(lineData.reduce((sum, line) => sum + line.cylinder_fee, 0).toFixed(2));
+    const deliveryFees = Number(lineData.reduce((sum, line) => sum + (isCylinderProduct(productMap.get(line.product_id), cylinderCodes) ? line.quantity * 15 : 0), 0).toFixed(2));
     const vatAmount = calculateVatAmount(subtotal, settings.vatRate);
-    const total_amount = Number((subtotal + cylinderFees - bulkDiscount).toFixed(2));
-    if (![subtotal, cylinderFees, vatAmount, total_amount].every(Number.isFinite)) {
+    const total_amount = Number((subtotal + cylinderFees + deliveryFees - bulkDiscount).toFixed(2));
+    if (![subtotal, cylinderFees, deliveryFees, vatAmount, total_amount].every(Number.isFinite)) {
       return NextResponse.json({ success: false, error: "Could not calculate a valid delivery total." }, { status: 400 });
     }
 
@@ -171,6 +173,7 @@ export async function POST(req: NextRequest) {
           eta: etaDate,
           notes: body.notes || null,
           payment_method: paymentMethod,
+          delivery_fee: deliveryFees,
           gcash_mobile: gcashMobile,
           gcash_reference: gcashReference,
           session: { connect: { session_id: currentShift.session_id } },

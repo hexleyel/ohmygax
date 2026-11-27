@@ -10,6 +10,7 @@ import { normalizePhMobile, PH_MOBILE_HINT } from "@/lib/validation";
 import { loadSettings } from "@/lib/settings";
 import { serialize } from "@/lib/serialize";
 import { cylinderCategoryCodes } from "@/lib/categories";
+import { isCylinderProduct } from "@/lib/productCategories";
 
 type CartItem = {
   product_id: number;
@@ -74,7 +75,7 @@ export async function POST(req: NextRequest) {
     for (const item of items) {
       const returnedQty = Number(item.returned_cylinder_qty ?? 0);
       const product = productMap.get(Number(item.product_id))!;
-      if (!Number.isInteger(returnedQty) || returnedQty < 0 || returnedQty > item.quantity || (returnedQty > 0 && !cylinderCodes.has(product.category))) {
+      if (!Number.isInteger(returnedQty) || returnedQty < 0 || returnedQty > item.quantity || (returnedQty > 0 && !isCylinderProduct(product, cylinderCodes))) {
         return NextResponse.json({ error: `Invalid returned-cylinder quantity for ${product.name}.` }, { status: 400 });
       }
     }
@@ -85,7 +86,7 @@ export async function POST(req: NextRequest) {
         quantity: item.quantity,
         unitPrice: Number(product.selling_price),
         returnedCylinderQty: Number(item.returned_cylinder_qty ?? 0),
-        bulkDiscountEligible: cylinderCodes.has(product.category),
+        bulkDiscountEligible: isCylinderProduct(product, cylinderCodes),
       };
     });
 
@@ -194,7 +195,7 @@ export async function POST(req: NextRequest) {
         const price = Number(product.selling_price);
         const lineSubtotal = Number((price * item.quantity).toFixed(2));
 
-        const isCylinder = cylinderCodes.has(product.category);
+        const isCylinder = isCylinderProduct(product, cylinderCodes);
         const exchangedQty = isCylinder
           ? Math.min(Math.max(Number(item.returned_cylinder_qty) || 0, 0), item.quantity)
           : 0;

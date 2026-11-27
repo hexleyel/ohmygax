@@ -3,6 +3,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import { cookies } from "next/headers";
 import "./globals.css";
 import AppShell from "@/components/AppShell";
+import { SessionProvider } from "@/context/SessionContext";
 import { verifyJwt } from "@/lib/auth";
 import type { SessionUser } from "@/context/SessionContext";
 
@@ -50,7 +51,9 @@ export default async function RootLayout({
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
       <body className="min-h-full bg-[#f1f5f9] text-slate-900">
-        <AppShell initialUser={initialUser}>{children}</AppShell>
+        <SessionProvider initialUser={initialUser}>
+          <AppShell>{children}</AppShell>
+        </SessionProvider>
       </body>
     </html>
   );

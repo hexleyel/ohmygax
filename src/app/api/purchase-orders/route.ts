@@ -6,6 +6,7 @@ import { buildPurchaseOrderNo } from "@/lib/reference";
 import { serialize } from "@/lib/serialize";
 import { purchaseOrderLineKey } from "@/lib/purchaseOrderLineKey";
 import { todayInManila } from "@/lib/dateOnly";
+import { realBinLocation } from "@/lib/binLocations";
 
 export async function GET(req: NextRequest) {
   try {
@@ -29,13 +30,49 @@ export async function GET(req: NextRequest) {
           : undefined,
       include: {
         supplier: true,
-        items: { include: { product: true } },
+        items: { include: { product: true, warehouseLocation: true } },
         createdBy: { select: { full_name: true, role: true } },
       },
       orderBy: { order_date: "desc" },
       take,
     });
-    return NextResponse.json(serialize(orders));
+    const productIds = Array.from(new Set(orders.flatMap((order) => order.items.map((item) => item.product_id))));
+    const priorAssignments = productIds.length
+      ? await db.purchaseOrderItem.findMany({
+          where: { product_id: { in: productIds }, received_qty: { gt: 0 }, warehouse_location_id: { not: null } },
+          orderBy: [{ received_at: "desc" }, { id: "desc" }],
+          select: { product_id: true, warehouseLocation: { select: { code: true } } },
+        })
+      : [];
+    const priorInventoryAssignments = productIds.length
+      ? await db.inventoryLog.findMany({
+          where: { product_id: { in: productIds }, warehouse_location_id: { not: null }, change_type: "in" },
+          orderBy: [{ created_at: "desc" }, { log_id: "desc" }],
+          select: { product_id: true, warehouseLocation: { select: { code: true } } },
+        })
+      : [];
+    const priorLocationByProduct = new Map<number, string>();
+    for (const assignment of priorAssignments) {
+      if (realBinLocation(assignment.warehouseLocation?.code) && !priorLocationByProduct.has(assignment.product_id)) {
+        priorLocationByProduct.set(assignment.product_id, realBinLocation(assignment.warehouseLocation?.code)!);
+      }
+    }
+    for (const assignment of priorInventoryAssignments) {
+      if (realBinLocation(assignment.warehouseLocation?.code) && !priorLocationByProduct.has(assignment.product_id)) {
+        priorLocationByProduct.set(assignment.product_id, realBinLocation(assignment.warehouseLocation?.code)!);
+      }
+    }
+    const ordersWithAssignedLocations = orders.map((order) => ({
+      ...order,
+      items: order.items.map((item) => ({
+        ...item,
+        product: {
+          ...item.product,
+          location: realBinLocation(item.product.location, item.warehouseLocation?.code, priorLocationByProduct.get(item.product_id)),
+        },
+      })),
+    }));
+    return NextResponse.json(serialize(ordersWithAssignedLocations));
   } catch (error) {
     if (error instanceof AuthError) {
       return NextResponse.json({ error: error.message }, { status: error.status });
@@ -110,7 +147,7 @@ export async function POST(req: NextRequest) {
           })),
         },
       },
-      include: { supplier: true, items: { include: { product: true } } },
+      include: { supplier: true, items: { include: { product: true, warehouseLocation: true } } },
     });
 
     // Derived from the id so PO numbers are unique and sequential.
@@ -118,7 +155,7 @@ export async function POST(req: NextRequest) {
     const withRef = await db.purchaseOrder.update({
       where: { po_id: order.po_id },
       data: { reference_no: referenceNo },
-      include: { supplier: true, items: { include: { product: true } } },
+      include: { supplier: true, items: { include: { product: true, warehouseLocation: true } } },
     });
 
     await writeAuditLog(db, {

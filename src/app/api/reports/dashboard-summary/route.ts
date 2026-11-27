@@ -3,6 +3,7 @@ import db from "@/lib/db";
 import { AuthError, requireAuth } from "@/lib/auth";
 import { serialize } from "@/lib/serialize";
 import { cylinderCategoryCodes } from "@/lib/categories";
+import { isCylinderProduct } from "@/lib/productCategories";
 
 export async function GET(req: NextRequest) {
   try {
@@ -39,7 +40,7 @@ export async function GET(req: NextRequest) {
     );
 
     const cylinderStockBySize = products
-      .filter((p) => cylinderCodes.has(p.category))
+      .filter((p) => isCylinderProduct(p, cylinderCodes))
       .map((p) => ({ name: p.name, full: p.full_qty, empty: p.empty_qty }));
 
     const todaysTotalSales = todaysTransactions.reduce(

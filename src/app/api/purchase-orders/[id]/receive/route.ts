@@ -3,10 +3,11 @@ import db from "@/lib/db";
 import { AuthError, requireAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
 import { cylinderCategoryCodes } from "@/lib/categories";
+import { isCylinderProduct } from "@/lib/productCategories";
 import { InsufficientStockError } from "@/lib/errors";
 import { serialize } from "@/lib/serialize";
 import { stockTierQuantities } from "@/lib/stockTiers";
-import { BIN_LOCATION_HINT, isBinLocation } from "@/lib/binLocations";
+import { BIN_LOCATION_HINT, isBinLocation, realBinLocation } from "@/lib/binLocations";
 import {
   deriveOrderStatus,
   isLineStatus,
@@ -20,7 +21,7 @@ type RouteParams = { params: Promise<{ id: string }> };
 class InactiveWarehouseLocationError extends Error {}
 
 /**
- * Receives ONE line of a purchase order.
+ * Receives one or more purchase order lines in a single atomic operation.
  *
  * Goods arrive per product, not per order — a delivery can bring the 11kg
  * cylinders today and the 22kg ones next week — so each line carries its own
@@ -38,29 +39,13 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     const po_id = Number(id);
     const body = await req.json();
 
-    const item_id = Number(body.item_id);
-    const status = String(body.status ?? "complete") as LineStatus;
-    const note = String(body.note ?? "").trim();
-    const locationValue = typeof body.location === "string" ? body.location.trim().toUpperCase() : "";
-    const location = locationValue || undefined;
-
-    const missing_qty = Number(body.missing_qty ?? 0);
-    const damaged_qty = Number(body.damaged_qty ?? 0);
-    const excess_qty = Number(body.excess_qty ?? 0);
-
-    if (!isLineStatus(status)) {
-      return NextResponse.json({ error: "Unknown receive status." }, { status: 400 });
-    }
-    if (location !== undefined && location.length > 80) {
-      return NextResponse.json({ error: "Storage location must be 80 characters or fewer." }, { status: 400 });
-    }
-    if (location && !isBinLocation(location)) {
-      return NextResponse.json({ error: BIN_LOCATION_HINT }, { status: 400 });
-    }
+    const submittedLines = Array.isArray(body.items) ? body.items : [body];
+    const batchMode = Array.isArray(body.items);
+    if (submittedLines.length === 0) return NextResponse.json({ error: "Submit at least one line to receive." }, { status: 400 });
 
     const order = await db.purchaseOrder.findUnique({
       where: { po_id },
-      include: { items: { include: { product: true } }, supplier: true },
+      include: { items: { include: { product: true, warehouseLocation: true } }, supplier: true },
     });
     if (!order) return NextResponse.json({ error: "Not found" }, { status: 404 });
     if (order.status === "cancelled") {
@@ -76,68 +61,110 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       );
     }
 
-    const line = order.items.find((i) => i.id === item_id);
-    if (!line) {
-      return NextResponse.json({ error: "That line is not on this order." }, { status: 404 });
-    }
-
-    // A completed line brings in everything ordered unless a count was given.
-    const requestedQty =
-      body.received_qty === undefined || body.received_qty === null
-        ? status === "complete"
-          ? line.quantity
-          : 0
-        : Number(body.received_qty);
-
-    if (!Number.isFinite(requestedQty) || requestedQty < 0) {
-      return NextResponse.json(
-        { error: "Received quantity must be zero or more." },
-        { status: 400 },
-      );
-    }
-    const problem = validateReceipt({
-      orderedQty: line.quantity,
-      receivedQty: requestedQty,
-      missingQty: missing_qty,
-      damagedQty: damaged_qty,
-      excessQty: excess_qty,
-      status,
-      note,
+    const priorAssignments = await db.purchaseOrderItem.findMany({
+      where: {
+        product_id: { in: order.items.map((line) => line.product_id) },
+        received_qty: { gt: 0 },
+        warehouse_location_id: { not: null },
+      },
+      orderBy: [{ received_at: "desc" }, { id: "desc" }],
+      select: { product_id: true, warehouseLocation: { select: { code: true } } },
     });
-    if (problem) {
-      return NextResponse.json({ error: problem }, { status: 400 });
+    const priorInventoryAssignments = await db.inventoryLog.findMany({
+      where: {
+        product_id: { in: order.items.map((line) => line.product_id) },
+        warehouse_location_id: { not: null },
+        change_type: "in",
+      },
+      orderBy: [{ created_at: "desc" }, { log_id: "desc" }],
+      select: { product_id: true, warehouseLocation: { select: { code: true } } },
+    });
+    const priorLocationByProduct = new Map<number, string>();
+    for (const assignment of priorAssignments) {
+      const location = realBinLocation(assignment.warehouseLocation?.code);
+      if (location && !priorLocationByProduct.has(assignment.product_id)) {
+        priorLocationByProduct.set(assignment.product_id, location);
+      }
+    }
+    for (const assignment of priorInventoryAssignments) {
+      const location = realBinLocation(assignment.warehouseLocation?.code);
+      if (location && !priorLocationByProduct.has(assignment.product_id)) {
+        priorLocationByProduct.set(assignment.product_id, location);
+      }
     }
 
-    // Damaged units are excluded from sellable stock; the delta form means
-    // re-saving the same line is a no-op rather than a second increment.
-    const delta = stockDelta(
-      { receivedQty: requestedQty, damagedQty: damaged_qty },
-      { receivedQty: line.received_qty, damagedQty: line.damaged_qty },
-    );
+    const lineIds = new Set<number>();
+    const receipts: { line: (typeof order.items)[number]; status: LineStatus; note: string; location?: string; missing_qty: number; damaged_qty: number; excess_qty: number; requestedQty: number }[] = [];
+    for (const submitted of submittedLines) {
+      if (!submitted || typeof submitted !== "object") return NextResponse.json({ error: "Each receipt line must be an object." }, { status: 400 });
+      const item_id = Number(submitted.item_id);
+      const line = order.items.find((item) => item.id === item_id);
+      if (!line || lineIds.has(item_id)) return NextResponse.json({ error: "A submitted line is invalid or duplicated." }, { status: 400 });
+      lineIds.add(item_id);
+      const status = String(submitted.status ?? "complete") as LineStatus;
+      const note = String(submitted.note ?? "").trim();
+      const locationValue = typeof submitted.location === "string" ? submitted.location.trim().toUpperCase() : "";
+      const assignedLocation = realBinLocation(line.product.location, line.warehouseLocation?.code, priorLocationByProduct.get(line.product_id)) ?? "";
+      if (assignedLocation && locationValue && locationValue !== assignedLocation) {
+        return NextResponse.json({ error: `${line.product.name} is already assigned to ${assignedLocation}; its storage location cannot be changed while receiving.` }, { status: 400 });
+      }
+      const location = assignedLocation || locationValue || undefined;
+      const actualQty = submitted.received_qty === undefined || submitted.received_qty === null
+        ? status === "complete" ? line.quantity : 0
+        : Number(submitted.received_qty);
+      const requestedQty = batchMode ? line.received_qty + actualQty : actualQty;
+      const missing_qty = batchMode ? Math.max(0, line.quantity - requestedQty) : Number(submitted.missing_qty ?? 0);
+      const damaged_qty = batchMode ? line.damaged_qty + Number(submitted.damaged_qty ?? 0) : Number(submitted.damaged_qty ?? 0);
+      const excess_qty = batchMode ? Math.max(0, requestedQty - line.quantity) : Number(submitted.excess_qty ?? 0);
+      if (!isLineStatus(status)) return NextResponse.json({ error: `Unknown receive status for ${line.product.name}.` }, { status: 400 });
+      if (location !== undefined && location.length > 80) return NextResponse.json({ error: "Storage location must be 80 characters or fewer." }, { status: 400 });
+      if (location && !isBinLocation(location)) return NextResponse.json({ error: BIN_LOCATION_HINT }, { status: 400 });
+      if (actualQty > 0 && !location) return NextResponse.json({ error: `Choose a storage location for ${line.product.name}.` }, { status: 400 });
+      if (!Number.isFinite(actualQty) || actualQty < 0) return NextResponse.json({ error: "Received quantity must be zero or more." }, { status: 400 });
+      const problem = validateReceipt({ orderedQty: line.quantity, receivedQty: requestedQty, missingQty: missing_qty, damagedQty: damaged_qty, excessQty: excess_qty, status, note });
+      if (problem) return NextResponse.json({ error: `${line.product.name}: ${problem}` }, { status: 400 });
+      if (status === "complete" && requestedQty < line.quantity) return NextResponse.json({ error: `${line.product.name}: choose Back Order while any ordered quantity remains outstanding.` }, { status: 400 });
+      receipts.push({ line, status, note, location, missing_qty, damaged_qty, excess_qty, requestedQty });
+    }
+    if (batchMode) {
+      const receivableIds = order.items
+        .filter((line) => !["complete", "completed", "received"].includes(String(line.receive_status || "").toLowerCase()))
+        .map((line) => line.id);
+      if (receivableIds.some((lineId) => !lineIds.has(lineId))) {
+        return NextResponse.json({ error: "Submit every pending or back-order line for this purchase order." }, { status: 400 });
+      }
+    }
 
     const updated = await db.$transaction(async (tx) => {
+      for (const receipt of receipts) {
+      const { line, status, note, location, missing_qty, damaged_qty, excess_qty, requestedQty } = receipt;
+      const delta = stockDelta(
+        { receivedQty: requestedQty, damagedQty: damaged_qty },
+        { receivedQty: line.received_qty, damagedQty: line.damaged_qty },
+      );
       let warehouseLocationId: number | null = null;
-      if (location && status !== "pending") {
+      if (location && requestedQty > line.received_qty) {
+        const alreadyAssignedHere = Boolean(realBinLocation(line.product.location, line.warehouseLocation?.code, priorLocationByProduct.get(line.product_id)));
         const locations = await tx.$queryRaw<{ location_id: number; status: string }[]>`
-          SELECT location_id, status FROM warehouse_locations WHERE code = ${location} LIMIT 1
+          SELECT location_id, status FROM warehouse_locations WHERE code = ${location} LIMIT 1 FOR UPDATE
         `;
-        let warehouseLocation = locations[0];
+        const warehouseLocation = locations[0];
         if (warehouseLocation?.status !== undefined && warehouseLocation.status !== "active") {
           throw new InactiveWarehouseLocationError(`Storage location ${location} is archived.`);
         }
-        if (!warehouseLocation) {
-          const locationType = location.startsWith("SHELF-") ? "SHELF" : "RACK";
-          await tx.$executeRaw`
-            INSERT INTO warehouse_locations (code, location_type, status)
-            VALUES (${location}, ${locationType}, 'active')
-          `;
-          const createdLocations = await tx.$queryRaw<{ location_id: number; status: string }[]>`
-            SELECT location_id, status FROM warehouse_locations WHERE code = ${location} LIMIT 1
-          `;
-          warehouseLocation = createdLocations[0];
+        if (!warehouseLocation && !alreadyAssignedHere) {
+          throw new InactiveWarehouseLocationError(`Storage location ${location} does not exist. Create an empty rack in Stock Transfer before receiving this product.`);
         }
-        if (!warehouseLocation) throw new Error(`Failed to resolve storage location ${location}.`);
-        warehouseLocationId = Number(warehouseLocation.location_id);
+        warehouseLocationId = warehouseLocation
+          ? Number(warehouseLocation.location_id)
+          : line.warehouseLocation?.code === location ? line.warehouse_location_id : null;
+        const alreadyAssignedProduct = await tx.product.findFirst({
+          where: { location, status: "active", product_id: { not: line.product_id } },
+          select: { name: true },
+        });
+        if (alreadyAssignedProduct) {
+          throw new InactiveWarehouseLocationError(`Storage location ${location} is already assigned to ${alreadyAssignedProduct.name}. Choose an empty rack.`);
+        }
       }
       const priorLocationId = line.warehouse_location_id;
       const previouslyReceivedStock = Math.max(0, line.received_qty - line.damaged_qty);
@@ -172,7 +199,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       }
       if (delta !== 0) {
         const cylinderCodes = await cylinderCategoryCodes(tx);
-        const isCylinder = cylinderCodes.has(line.product.category);
+        const isCylinder = isCylinderProduct(line.product, cylinderCodes);
         const currentStock = await tx.product.findUniqueOrThrow({
           where: { product_id: line.product_id },
         });
@@ -195,6 +222,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
             new_stock_qty: nextTiers.newStock,
             old_stock_qty: nextTiers.oldStock,
             ...(delta > 0 ? { last_restocked_at: new Date() } : {}),
+            ...(delta > 0 && location ? { location } : {}),
             ...(isCylinder ? { full_qty: { increment: delta } } : {}),
           },
         });
@@ -219,8 +247,12 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         });
       }
 
+      if (location && requestedQty > line.received_qty && !realBinLocation(line.product.location)) {
+        await tx.product.update({ where: { product_id: line.product_id }, data: { location } });
+      }
+
       await tx.purchaseOrderItem.update({
-        where: { id: item_id },
+        where: { id: line.id },
         data: {
           received_qty: requestedQty,
           missing_qty,
@@ -230,24 +262,6 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
           receive_note: note || null,
           received_at: status === "pending" ? null : new Date(),
           warehouse_location_id: warehouseLocationId ?? priorLocationId,
-        },
-      });
-
-      // Roll the line states up into the order's own status.
-      const lines = await tx.purchaseOrderItem.findMany({ where: { po_id } });
-      const orderStatus = deriveOrderStatus(lines);
-      const allComplete = orderStatus === "received";
-
-      const result = await tx.purchaseOrder.update({
-        where: { po_id },
-        data: {
-          status: orderStatus,
-          received_at: allComplete ? new Date() : null,
-        },
-        include: {
-          supplier: true,
-          items: { include: { product: true } },
-          createdBy: { select: { full_name: true, role: true } },
         },
       });
 
@@ -267,6 +281,21 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
           `${order.reference_no ?? `PO #${po_id}`} · ${line.product.name} — ` +
           `${status} (${requestedQty}/${line.quantity})` +
           `${discrepancy ? ` · ${discrepancy}` : ""}${note ? ` · ${note}` : ""}`,
+      });
+      }
+
+      // Derive the order status only after every submitted line has been saved.
+      const lines = await tx.purchaseOrderItem.findMany({ where: { po_id } });
+      const orderStatus = deriveOrderStatus(lines);
+      const allComplete = orderStatus === "received";
+      const result = await tx.purchaseOrder.update({
+        where: { po_id },
+        data: { status: orderStatus, received_at: allComplete ? new Date() : null },
+        include: {
+          supplier: true,
+          items: { include: { product: true } },
+          createdBy: { select: { full_name: true, role: true } },
+        },
       });
 
       return result;

@@ -2,7 +2,6 @@
 
 import { usePathname } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
-import { SessionProvider, type SessionUser } from "@/context/SessionContext";
 import Sidebar from "@/components/Sidebar";
 import Topbar from "@/components/Topbar";
 import LogoutConfirm from "@/components/LogoutConfirm";
@@ -11,10 +10,8 @@ const CHROME_LESS_PATHS = ["/login", "/two-factor-authentication"];
 
 export default function AppShell({
   children,
-  initialUser = null,
 }: {
   children: ReactNode;
-  initialUser?: SessionUser | null;
 }) {
   const pathname = usePathname();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -29,7 +26,7 @@ export default function AppShell({
   }, [pathname]);
 
   return (
-    <SessionProvider initialUser={initialUser}>
+    <>
       <LogoutConfirm />
       {isChromeLess ? (
         children
@@ -45,6 +42,6 @@ export default function AppShell({
           </div>
         </div>
       )}
-    </SessionProvider>
+    </>
   );
 }

@@ -2,11 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import db from "@/lib/db";
 import { AuthError, requireAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
-import { calculateSellingPrice, validateMarginPricing } from "@/lib/calc";
 import { ConflictError, DuplicateBinLocationError } from "@/lib/errors";
 import { BIN_LOCATION_HINT, isBinLocation, normalizeBinLocation } from "@/lib/binLocations";
 import { serialize } from "@/lib/serialize";
-import { loadSettings } from "@/lib/settings";
+import { calculateMarginPct, calculateSellingPrice } from "@/lib/calc";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -51,30 +50,29 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
 
     const base_price =
       body.base_price !== undefined ? Number(body.base_price) : Number(existing.base_price);
-    const margin_pct =
-      body.margin_pct !== undefined ? Number(body.margin_pct) : Number(existing.margin_pct);
-    // Explicit pricing fields represent the admin's save action. This also
-    // lets a Pending product with a stored 0% margin be activated at 0%.
-    const changingPricing = body.margin_pct !== undefined || body.base_price !== undefined;
-
-    if (Number(existing.selling_price) <= 0 && changingPricing && body.margin_pct === undefined) {
-      return NextResponse.json({ error: "Enter a margin percentage before activating pending pricing." }, { status: 400 });
+    const existingMargin = calculateMarginPct(Number(existing.base_price), Number(existing.selling_price))
+      ?? Number(existing.margin_pct);
+    const margin_pct = body.margin_pct !== undefined
+      ? Number(body.margin_pct)
+      : body.selling_price !== undefined
+        ? calculateMarginPct(base_price, Number(body.selling_price)) ?? 0
+        : body.base_price !== undefined
+          ? existingMargin
+          : Number(existing.margin_pct);
+    const selling_price = body.margin_pct !== undefined
+      ? calculateSellingPrice(base_price, margin_pct)
+      : body.selling_price !== undefined
+        ? Number(body.selling_price)
+        : body.base_price !== undefined
+          ? calculateSellingPrice(base_price, existingMargin)
+          : Number(existing.selling_price);
+    const changingPricing = body.base_price !== undefined || body.selling_price !== undefined || body.margin_pct !== undefined;
+    if (!Number.isFinite(base_price) || base_price < 0 || !Number.isFinite(margin_pct) || !Number.isFinite(selling_price) || selling_price < 0) {
+      return NextResponse.json({ error: "Base price, margin, and selling price must be valid amounts." }, { status: 400 });
     }
-
-    const settings = changingPricing ? await loadSettings() : null;
-    if (changingPricing) {
-      const pricingProblem = validateMarginPricing(base_price, margin_pct);
-      if (pricingProblem) {
-        return NextResponse.json({ error: pricingProblem }, { status: 400 });
-      }
-      if (calculateSellingPrice(base_price, margin_pct, settings?.vatRate ?? 0) <= 0) {
-        return NextResponse.json({ error: "Selling price must be above 0." }, { status: 400 });
-      }
+    if (changingPricing && selling_price <= 0) {
+      return NextResponse.json({ error: "Enter a selling price above ₱0.00 before saving product pricing." }, { status: 400 });
     }
-
-    const selling_price = changingPricing
-      ? calculateSellingPrice(base_price, margin_pct, settings?.vatRate ?? 0)
-      : Number(existing.selling_price);
 
     const updated = await db.$transaction(async (tx) => {
       if (status === "active" && location) {
@@ -114,7 +112,8 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
 
     // Price moves are logged distinctly from ordinary edits, with the before
     // and after figures, since pricing is what the audit trail is mostly for.
-    const marginChanged = Number(existing.margin_pct) !== margin_pct;
+    const baseChanged = Number(existing.base_price) !== Number(updated.base_price);
+    const marginChanged = Number(existing.margin_pct) !== Number(updated.margin_pct);
     const sellingChanged =
       Number(existing.selling_price) !== Number(updated.selling_price);
     const restored = existing.status === "archived" && updated.status === "active";
@@ -122,11 +121,9 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
     let action = "PRODUCT_UPDATE";
     let details = `Updated product ${updated.sku} — ${updated.name}`;
 
-    if (marginChanged || sellingChanged) {
+    if (baseChanged || marginChanged || sellingChanged) {
       action = "PRODUCT_PRICE_CHANGE";
-      details =
-        `${updated.sku} — ${updated.name}: margin ${Number(existing.margin_pct)}% → ${margin_pct}%, ` +
-        `selling ₱${Number(existing.selling_price).toFixed(2)} → ₱${Number(updated.selling_price).toFixed(2)}`;
+      details = `${updated.sku} — ${updated.name}: base ₱${Number(existing.base_price).toFixed(2)} → ₱${Number(updated.base_price).toFixed(2)}, margin ${Number(existing.margin_pct).toFixed(2)}% → ${Number(updated.margin_pct).toFixed(2)}%, selling ₱${Number(existing.selling_price).toFixed(2)} → ₱${Number(updated.selling_price).toFixed(2)}`;
     } else if (restored) {
       action = "PRODUCT_RESTORE";
       details = `Restored product ${updated.sku} — ${updated.name}`;

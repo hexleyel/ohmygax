@@ -12,15 +12,13 @@ import {
 } from "@/components/PurchaseOrderStatus";
 import { peso } from "@/lib/format";
 import Pagination, { clampPage, pageSlice } from "@/components/Pagination";
-import {
-  validateReceipt,
-  type LineStatus,
-} from "@/lib/receiving";
+import { validateReceipt, type LineStatus } from "@/lib/receiving";
 import {
   listPurchaseOrders,
-  receivePurchaseOrderLine,
+  receivePurchaseOrderLines,
 } from "@/utils/api-services/purchaseOrderService";
 import { listWarehouseLocations } from "@/utils/api-services/warehouseLocationService";
+import { realBinLocation } from "@/lib/binLocations";
 
 type POLine = {
   id: number;
@@ -34,6 +32,7 @@ type POLine = {
   receive_note: string | null;
   received_at: string | null;
   product: { name: string; sku: string; location?: string | null };
+  warehouseLocation?: { code: string } | null;
 };
 
 type PO = {
@@ -45,6 +44,12 @@ type PO = {
   received_at: string | null;
   supplier: { name: string; email?: string | null };
   items: POLine[];
+};
+
+type ReceiptDraft = {
+  actualQty: string;
+  status: LineStatus;
+  location: string;
 };
 
 const PAGE_SIZE = 5;
@@ -67,25 +72,15 @@ function ReceiveOrdersPageView() {
   const [error, setError] = useState("");
   const [viewing, setViewing] = useState<PO | null>(null);
 
-  // The line currently open in the receive dialog.
-  const [selectedPO, setSelectedPO] = useState<{ order: PO; line: POLine } | null>(
-    null,
-  );
-  const [lineStatus, setLineStatus] = useState<LineStatus>("complete");
-  const [receivedQty, setReceivedQty] = useState("");
-  const [note, setNote] = useState("");
-  const [missingQty, setMissingQty] = useState("0");
-  const [damagedQty, setDamagedQty] = useState("0");
-  const [excessQty, setExcessQty] = useState("0");
-  const [storageLocation, setStorageLocation] = useState("");
-  const [locationSearch, setLocationSearch] = useState("");
-  const [locationDropdownOpen, setLocationDropdownOpen] = useState(false);
-  const [highlightedLocationIndex, setHighlightedLocationIndex] = useState(0);
+  const [selectedPO, setSelectedPO] = useState<{ order: PO; lines: POLine[] } | null>(null);
+  const [receiptDrafts, setReceiptDrafts] = useState<Record<number, ReceiptDraft>>({});
+  const [receiptErrors, setReceiptErrors] = useState<Record<number, string>>({});
   const [warehouseLocations, setWarehouseLocations] = useState<string[]>([]);
+  const [warehouseLocationsLoaded, setWarehouseLocationsLoaded] = useState(false);
+  const [warehouseLocationsError, setWarehouseLocationsError] = useState("");
   const [saving, setSaving] = useState(false);
   const [confirmReceiptOpen, setConfirmReceiptOpen] = useState(false);
   const [dialogError, setDialogError] = useState("");
-  const [fieldErrors, setFieldErrors] = useState<{ receivedQty: string }>({ receivedQty: "" });
 
   async function load() {
     setLoading(true);
@@ -126,60 +121,46 @@ function ReceiveOrdersPageView() {
 
   useEffect(() => {
     let active = true;
-    listWarehouseLocations()
+    listWarehouseLocations({ emptyOnly: true })
       .then((locations) => {
         if (!active) return;
         setWarehouseLocations(locations);
+        setWarehouseLocationsError("");
       })
-      .catch(() => {
-        // The input still accepts new locations if inventory suggestions fail.
+      .catch((err) => {
+        if (active) setWarehouseLocationsError(err instanceof Error ? err.message : "Could not load empty storage locations.");
+      })
+      .finally(() => {
+        if (active) setWarehouseLocationsLoaded(true);
       });
     return () => {
       active = false;
     };
   }, []);
 
-  function openReceive(order: PO, line: POLine) {
+  function openReceive(order: PO) {
+    const lines = order.items.filter((line) => !isLineComplete(line));
     setViewing(null);
-    setSelectedPO({ order, line });
-    const hasDiscrepancy =
-      Number(line.missing_qty || 0) > 0 ||
-      Number(line.damaged_qty || 0) > 0 ||
-      Number(line.excess_qty || 0) > 0;
-    setLineStatus(
-      line.receive_status === "back-order" || hasDiscrepancy ? "back-order" : "complete",
-    );
-    setReceivedQty(
-      String(line.received_qty > 0 ? line.received_qty : line.quantity),
-    );
-    setNote(line.receive_note ?? "");
-    setMissingQty(String(line.missing_qty ?? 0));
-    setDamagedQty(String(line.damaged_qty ?? 0));
-    setExcessQty(String(line.excess_qty ?? 0));
-    setStorageLocation("");
-    setLocationSearch("");
-    setLocationDropdownOpen(false);
-    setHighlightedLocationIndex(0);
+    setSelectedPO({ order, lines });
+    setReceiptDrafts(Object.fromEntries(lines.map((line) => [line.id, {
+      actualQty: String(Math.max(0, line.quantity - line.received_qty)),
+      status: "complete" as LineStatus,
+      location: realBinLocation(line.product.location, line.warehouseLocation?.code) ?? "",
+    }])));
+    setReceiptErrors({});
     setDialogError("");
-    setFieldErrors({ receivedQty: "" });
   }
 
-  const filteredWarehouseLocations = warehouseLocations.filter((location) =>
-    location.toLocaleLowerCase().includes(locationSearch.trim().toLocaleLowerCase()),
-  );
-
-  function selectStorageLocation(location: string) {
-    const selected = location.trim().toUpperCase();
-    setStorageLocation(selected);
-    setLocationSearch(selected);
-    setLocationDropdownOpen(false);
-    setHighlightedLocationIndex(0);
+  function updateReceiptDraft(lineId: number, patch: Partial<ReceiptDraft>) {
+    setReceiptDrafts((current) => ({ ...current, [lineId]: { ...current[lineId], ...patch } }));
+    setReceiptErrors((current) => ({ ...current, [lineId]: "" }));
   }
 
   function closeReceive() {
     setSelectedPO(null);
+    setReceiptDrafts({});
+    setReceiptErrors({});
     setDialogError("");
-    setFieldErrors({ receivedQty: "" });
   }
 
   function reportDiscrepancy(order: PO) {
@@ -215,59 +196,89 @@ function ReceiveOrdersPageView() {
     window.open(mailto, "_blank");
   }
 
+  function getReceiptErrors() {
+    if (!selectedPO) return {} as Record<number, string>;
+    const errors: Record<number, string> = {};
+    for (const line of selectedPO.lines) {
+      const draft = receiptDrafts[line.id];
+      const actual = Number(draft?.actualQty);
+      const remaining = Math.max(0, line.quantity - line.received_qty);
+      if (!draft?.actualQty.trim() || !Number.isInteger(actual) || actual < 0 || actual > remaining) {
+        errors[line.id] = `Enter a whole number from 0 to ${remaining}.`;
+        continue;
+      }
+      if (draft.status === "complete" && actual !== remaining) {
+        errors[line.id] = "Choose Back Order while any quantity remains outstanding.";
+        continue;
+      }
+      const totalReceived = line.received_qty + actual;
+      const missing = Math.max(0, line.quantity - totalReceived);
+      const problem = validateReceipt({
+        orderedQty: line.quantity,
+        receivedQty: totalReceived,
+        missingQty: missing,
+        damagedQty: line.damaged_qty,
+        excessQty: Math.max(0, totalReceived - line.quantity),
+        status: draft.status,
+        note: line.receive_note ?? "",
+      });
+      if (problem) {
+        errors[line.id] = problem;
+        continue;
+      }
+      const assignedLocation = realBinLocation(line.product.location, line.warehouseLocation?.code);
+      if (actual > 0 && !assignedLocation && !draft.location.trim()) {
+        errors[line.id] = warehouseLocationsError || (warehouseLocationsLoaded && warehouseLocations.length === 0
+          ? "No empty racks available. Add an empty rack in Stock Transfer before receiving this product."
+          : "Choose an empty storage location for received items.");
+      }
+    }
+    return errors;
+  }
+
+  function beginConfirmReceipt() {
+    const errors = getReceiptErrors();
+    setReceiptErrors(errors);
+    if (Object.values(errors).some(Boolean)) {
+      setDialogError("Review the highlighted line items before confirming receipt.");
+      return;
+    }
+    setDialogError("");
+    setConfirmReceiptOpen(true);
+  }
+
   async function saveReceive() {
     if (!selectedPO) return;
     setDialogError("");
-
-    const received = Number(receivedQty);
-    const location = storageLocation.trim() || locationSearch.trim().toUpperCase() || selectedPO.line.product.location?.trim() || "";
-    const nextFieldErrors = {
-      receivedQty: !receivedQty.trim() || !Number.isFinite(received) || received <= 0
-        ? "Quantity received is required and must be greater than 0."
-        : "",
-    };
-    setFieldErrors(nextFieldErrors);
-    if (nextFieldErrors.receivedQty) return;
-
-    const missing = Number(missingQty || 0);
-    const damaged = Number(damagedQty || 0);
-    const excess = Number(excessQty || 0);
-    const ordered = selectedPO.line.quantity;
-
-    const problem = validateReceipt({
-      orderedQty: ordered,
-      receivedQty: received,
-      missingQty: missing,
-      damagedQty: damaged,
-      excessQty: excess,
-      status: lineStatus as LineStatus,
-      note,
-    });
-    if (problem) {
-      setDialogError(problem);
+    const errors = getReceiptErrors();
+    setReceiptErrors(errors);
+    if (Object.values(errors).some(Boolean)) {
+      setDialogError("Review the highlighted line items before confirming receipt.");
+      setConfirmReceiptOpen(false);
       return;
     }
 
     setSaving(true);
     try {
-      await receivePurchaseOrderLine(selectedPO.order.po_id, {
-        item_id: selectedPO.line.id,
-        status: lineStatus,
-        received_qty: received,
-        missing_qty: missing,
-        damaged_qty: damaged,
-        excess_qty: excess,
-        note: note.trim(),
-        location,
-      });
-      if (location) {
-        setWarehouseLocations((locations) =>
-          Array.from(new Set([...locations, location])).sort((a, b) => a.localeCompare(b)),
-        );
+      const items = selectedPO.lines.map((line) => ({
+        item_id: line.id,
+        status: receiptDrafts[line.id].status,
+        received_qty: Number(receiptDrafts[line.id].actualQty),
+        location: receiptDrafts[line.id].location.trim().toUpperCase(),
+        note: line.receive_note ?? "",
+      }));
+      await receivePurchaseOrderLines(selectedPO.order.po_id, items);
+      setWarehouseLocations((locations) => locations.filter((location) => !items.some((item) => item.location === location)));
+      try {
+        setWarehouseLocations(await listWarehouseLocations({ emptyOnly: true }));
+        setWarehouseLocationsError("");
+      } catch {
+        // The receipt has already committed. Keep the local options filtered
+        // until the empty-bin list can be refreshed on the next visit.
       }
       closeReceive();
       setConfirmReceiptOpen(false);
-      load();
+      await load();
     } catch (err) {
       setDialogError(err instanceof Error ? err.message : "Failed to save");
     } finally {
@@ -292,8 +303,7 @@ function ReceiveOrdersPageView() {
   const visibleOrders = pageSlice(filteredOrders, currentPage, PAGE_SIZE);
   function isLineComplete(line: POLine) {
     const status = String(line.receive_status || "").trim().toLowerCase();
-    return ["complete", "completed", "received"].includes(status) ||
-      (status !== "back-order" && line.quantity > 0 && Number(line.received_qty) >= Number(line.quantity));
+    return ["complete", "completed", "received"].includes(status);
   }
 
   return (
@@ -345,7 +355,7 @@ function ReceiveOrdersPageView() {
                 </tr>
               ) : visibleOrders.map((order) => {
                 const canReceive = order.status === "pending" || order.status === "back-order";
-                const nextLine = canReceive ? order.items.find((line) => !isLineComplete(line)) : undefined;
+                const receivableLines = canReceive ? order.items.filter((line) => !isLineComplete(line)) : [];
                 return (
                   <tr key={order.po_id} className="border-t border-[#e2e8f0]">
                     <td className="px-4 py-3 text-slate-900">
@@ -368,10 +378,10 @@ function ReceiveOrdersPageView() {
                         >
                           View
                         </button>
-                        {isAdmin && nextLine ? (
+                        {isAdmin && receivableLines.length ? (
                           <button
                             type="button"
-                            onClick={() => openReceive(order, nextLine)}
+                            onClick={() => openReceive(order)}
                             className="rounded-md bg-blue-600 px-3 py-1 text-sm font-semibold text-white transition hover:bg-blue-700"
                           >
                             Receive
@@ -428,7 +438,7 @@ function ReceiveOrdersPageView() {
                         <p>{line.product.name}</p>
                         <p className="text-sm text-slate-500">{line.product.sku}</p>
                       </td>
-                      <td className="px-4 py-3">{line.product.location || "UNASSIGNED"}</td>
+                      <td className="px-4 py-3">{realBinLocation(line.product.location, line.warehouseLocation?.code) || "UNASSIGNED"}</td>
                       <td className="px-4 py-3 text-right tabular-nums">{line.quantity}</td>
                       <td className="px-4 py-3 text-right tabular-nums">{line.received_qty}</td>
                       <td className="px-4 py-3 text-right tabular-nums">{peso(line.quantity * Number(line.unit_cost))}</td>
@@ -463,170 +473,60 @@ function ReceiveOrdersPageView() {
       ) : null}
       {selectedPO ? (
         <section className="mt-6 w-full rounded-2xl border border-slate-200 bg-white p-4 shadow-sm md:p-6">
-            <p className="text-xs font-semibold uppercase tracking-widest text-slate-500">
-              Receive
-            </p>
-            <h3 className="font-mono text-lg font-bold">
-              {selectedPO.order.reference_no || `PO #${selectedPO.order.po_id}`}
-            </h3>
-            <p className="text-sm text-slate-600">
-              {selectedPO.order.supplier.name}
-            </p>
-            <p className="mb-4 text-xs text-slate-500">
-              {new Date(selectedPO.order.order_date).toLocaleString()}
-            </p>
-
-                        <div className="mb-4 w-full">
-              <table className="w-full table-fixed text-left text-xs">
-                <colgroup>
-                  <col className="w-[14%]" />
-                  <col className="w-[22%]" />
-                  <col className="w-[12%]" />
-                  <col className="w-[14%]" />
-                  <col className="w-[16%]" />
-                  <col className="w-[22%]" />
-                </colgroup>
-                <thead className="text-slate-500">
-                  <tr className="border-b border-slate-300 text-left font-semibold uppercase tracking-wide">
-                    <th className="pb-2 pr-2">PO #</th>
-                    <th className="pb-2 pr-2">Item</th>
-                    <th className="pb-2 pr-2 text-right">Expected Qty</th>
-                    <th className="pb-2 px-2 text-right">Actual Qty</th>
-                    <th className="pb-2 px-2">Status</th>
-                    <th className="pb-2 pl-2">Storage Location</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr className="border-b border-slate-200 align-top">
+          <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-widest text-slate-500">Receive Purchase Order</p>
+              <h2 className="font-mono text-lg font-bold">{selectedPO.order.reference_no || `PO #${selectedPO.order.po_id}`}</h2>
+              <p className="text-sm text-slate-600">{selectedPO.order.supplier.name} · {new Date(selectedPO.order.order_date).toLocaleString()}</p>
+            </div>
+            <PurchaseOrderStatusBadge status={selectedPO.order.status} />
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[850px] table-fixed text-left text-sm">
+              <colgroup><col className="w-[14%]" /><col className="w-[22%]" /><col className="w-[12%]" /><col className="w-[14%]" /><col className="w-[16%]" /><col className="w-[22%]" /></colgroup>
+              <thead className="text-xs font-semibold uppercase tracking-wide text-slate-500"><tr className="border-b border-slate-300"><th className="pb-2 pr-2">PO #</th><th className="pb-2 pr-2">Item</th><th className="pb-2 pr-2 text-right">Expected Qty</th><th className="px-2 pb-2 text-right">Actual Qty</th><th className="px-2 pb-2">Status</th><th className="pb-2 pl-2">Storage Location</th></tr></thead>
+              <tbody>
+                {selectedPO.lines.map((line) => {
+                  const draft = receiptDrafts[line.id];
+                  const remaining = Math.max(0, line.quantity - line.received_qty);
+                  const assignedLocation = realBinLocation(line.product.location, line.warehouseLocation?.code) ?? "";
+                  const locationLocked = assignedLocation.length > 0;
+                  const noEmptyLocations = warehouseLocationsLoaded && !warehouseLocationsError && warehouseLocations.length === 0;
+                  return <tr key={line.id} className="border-b border-slate-200 align-top">
                     <td className="truncate py-3 pr-2 font-mono" title={selectedPO.order.reference_no || `PO #${selectedPO.order.po_id}`}>{selectedPO.order.reference_no || `PO #${selectedPO.order.po_id}`}</td>
-                    <td className="truncate py-3 pr-2" title={selectedPO.line.product.name}>{selectedPO.line.product.name}</td>
-                    <td className="whitespace-nowrap py-3 pr-2 text-right tabular-nums">{selectedPO.line.quantity}</td>
-                    <td className="py-2 px-2">
-                      <input
-                        type="number"
-                        min={0.01}
-                        step="any"
-                        aria-label="Actual quantity"
-                        aria-invalid={Boolean(fieldErrors.receivedQty)}
-                        className={`no-spinner w-full min-w-0 rounded-md border bg-white px-2 py-2 text-right tabular-nums text-slate-900 ${fieldErrors.receivedQty ? "border-red-500" : "border-slate-300"}`}
-                        value={receivedQty}
-                        onChange={(event) => { setReceivedQty(event.target.value); setFieldErrors((current) => ({ ...current, receivedQty: "" })); }}
-                      />
-                      {fieldErrors.receivedQty ? <span role="alert" className="mt-1 block text-[10px] text-red-600">{fieldErrors.receivedQty}</span> : null}
+                    <td className="py-3 pr-2"><span className="block truncate" title={line.product.name}>{line.product.name}</span><span className="text-xs text-slate-500">{line.product.sku}</span></td>
+                    <td className="whitespace-nowrap py-3 pr-2 text-right tabular-nums">{remaining}</td>
+                    <td className="px-2 py-2">
+                      <input type="number" min={0} max={remaining} step={1} aria-label={`Actual quantity for ${line.product.name}`} aria-invalid={Boolean(receiptErrors[line.id])} className={`no-spinner w-full min-w-0 rounded-md border bg-white px-2 py-2 text-right tabular-nums ${receiptErrors[line.id] ? "border-red-500" : "border-slate-300"}`} value={draft?.actualQty ?? ""} onChange={(event) => updateReceiptDraft(line.id, { actualQty: event.target.value })} />
+                      {receiptErrors[line.id] ? <span role="alert" className="mt-1 block text-[10px] text-red-600">{receiptErrors[line.id]}</span> : null}
                     </td>
-                    <td className="py-2 px-2">
-                      <select
-                        aria-label="Receipt status"
-                        value={lineStatus}
-                        onChange={(event) => setLineStatus(event.target.value as LineStatus)}
-                        className="w-full min-w-0 rounded-md border border-slate-300 bg-white px-1 py-2 text-xs text-slate-900"
-                      >
-                        {RECEIVING_STATUS_OPTIONS.map((value) => <option key={value} value={value}>{STATUS_LABELS[value]}</option>)}
-                      </select>
-                    </td>
+                    <td className="px-2 py-2"><select aria-label={`Status for ${line.product.name}`} value={draft?.status ?? "complete"} onChange={(event) => updateReceiptDraft(line.id, { status: event.target.value as LineStatus })} className="w-full min-w-0 rounded-md border border-slate-300 bg-white px-1 py-2 text-xs text-slate-900">{RECEIVING_STATUS_OPTIONS.map((value) => <option key={value} value={value}>{STATUS_LABELS[value]}</option>)}</select></td>
                     <td className="py-2 pl-2">
-                      <div className="relative">
-                        <input
-                          type="text"
-                          role="combobox"
-                          aria-label="Storage location / Bin ID"
-                          aria-autocomplete="list"
-                          aria-expanded={locationDropdownOpen}
-                          aria-controls="receive-storage-locations"
-                          autoComplete="off"
-                          maxLength={80}
-                          placeholder="Search Bin ID"
-                          className="w-full min-w-0 rounded-md border border-slate-300 bg-white px-2 py-2 text-xs text-slate-900"
-                          value={locationSearch}
-                          onFocus={() => setLocationDropdownOpen(true)}
-                          onBlur={() => setLocationDropdownOpen(false)}
-                          onChange={(event) => { setLocationSearch(event.target.value.toUpperCase()); setStorageLocation(""); setHighlightedLocationIndex(0); setLocationDropdownOpen(true); }}
-                          onKeyDown={(event) => {
-                            if (event.key === "Escape") setLocationDropdownOpen(false);
-                            else if (event.key === "ArrowDown" && filteredWarehouseLocations.length) { event.preventDefault(); setLocationDropdownOpen(true); setHighlightedLocationIndex((index) => Math.min(index + 1, filteredWarehouseLocations.length - 1)); }
-                            else if (event.key === "ArrowUp" && filteredWarehouseLocations.length) { event.preventDefault(); setLocationDropdownOpen(true); setHighlightedLocationIndex((index) => Math.max(index - 1, 0)); }
-                            else if (event.key === "Enter" && locationDropdownOpen) { const option = filteredWarehouseLocations[highlightedLocationIndex]; if (option) { event.preventDefault(); selectStorageLocation(option); } else if (locationSearch.trim()) { event.preventDefault(); selectStorageLocation(locationSearch); } }
-                          }}
-                        />
-                        {locationDropdownOpen ? (
-                          <div id="receive-storage-locations" role="listbox" className="absolute right-0 top-full z-50 mt-1 max-h-48 w-56 overflow-y-auto rounded-md border border-slate-200 bg-white py-1 shadow-lg">
-                            {filteredWarehouseLocations.map((location, index) => (
-                              <button key={location} id={`receive-storage-location-${index}`} type="button" role="option" aria-selected={location === storageLocation} onMouseDown={(event) => event.preventDefault()} onClick={() => selectStorageLocation(location)} className={`block w-full px-3 py-2 text-left text-sm ${highlightedLocationIndex === index ? "bg-blue-50 text-blue-700" : "text-slate-700 hover:bg-slate-50"}`}>{location}</button>
-                            ))}
-                            {locationSearch.trim() && !warehouseLocations.some((location) => location.toLocaleLowerCase() === locationSearch.trim().toLocaleLowerCase()) ? (
-                              <button type="button" role="option" aria-selected={false} onMouseDown={(event) => event.preventDefault()} onClick={() => selectStorageLocation(locationSearch)} className="block w-full border-t border-slate-100 px-3 py-2 text-left text-sm font-medium text-blue-700 hover:bg-blue-50">Use “{locationSearch.trim()}”</button>
-                            ) : null}
-                            {!filteredWarehouseLocations.length && !locationSearch.trim() ? <p className="px-3 py-2 text-sm text-slate-500">No bin locations available.</p> : null}
-                          </div>
-                        ) : null}
-                      </div>
+                      <select
+                        aria-label={`Storage location for ${line.product.name}`}
+                        disabled={locationLocked || !warehouseLocationsLoaded || Boolean(warehouseLocationsError) || noEmptyLocations}
+                        value={locationLocked ? assignedLocation : draft?.location ?? ""}
+                        onChange={(event) => updateReceiptDraft(line.id, { location: event.target.value })}
+                        className={`w-full min-w-0 rounded-md border bg-white px-2 py-2 text-xs text-slate-900 disabled:cursor-not-allowed disabled:bg-slate-100 ${receiptErrors[line.id] && Number(draft?.actualQty) > 0 ? "border-red-500" : "border-slate-300"}`}
+                      >
+                        {locationLocked ? <option value={assignedLocation}>{assignedLocation} · Assigned to this product</option> : <option value="">Select an empty bin</option>}
+                        {!locationLocked ? warehouseLocations.map((location) => <option key={location} value={location}>{location} · Empty</option>) : null}
+                      </select>
+                      {!locationLocked && warehouseLocationsError ? <span role="alert" className="mt-1 block text-[10px] text-red-600">{warehouseLocationsError}</span> : null}
+                      {!locationLocked && noEmptyLocations ? <span role="alert" className="mt-1 block text-[10px] text-amber-700">No empty racks available — add one in <a className="underline" href="/inventory/stock-transfer">Stock Transfer</a>.</span> : null}
+                      {locationLocked ? <span className="mt-1 block text-[10px] text-slate-500">This product is already assigned to this bin.</span> : null}
+                      {receiptErrors[line.id] && Number(draft?.actualQty) > 0 ? <span role="alert" className="mt-1 block text-[10px] text-red-600">{receiptErrors[line.id]}</span> : null}
                     </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-            {lineStatus === "back-order" ? (
-              <div className="mb-3 space-y-3 rounded-lg border border-amber-200 bg-amber-50/60 p-3">
-                <p className="text-xs font-semibold uppercase tracking-wide text-amber-800">
-                  Discrepancy
-                </p>
-                <div className="grid grid-cols-3 gap-2">
-                  <QtyField
-                    label="Missing"
-                    value={missingQty}
-                    onChange={setMissingQty}
-                  />
-                  <QtyField
-                    label="Damaged"
-                    value={damagedQty}
-                    onChange={setDamagedQty}
-                  />
-                  <QtyField
-                    label="Excess"
-                    value={excessQty}
-                    onChange={setExcessQty}
-                  />
-                </div>
-                <p className="text-[11px] text-slate-600">
-                  Expected {selectedPO.line.quantity} · Received {receivedQty || 0}
-                </p>
-                <label className="block">
-                  <span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">
-                    Notes (optional)
-                  </span>
-                  <textarea
-                    rows={3}
-                    placeholder="e.g. Supplier delivered only 8 cylinders."
-                    className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm text-slate-900"
-                    value={note}
-                    onChange={(e) => setNote(e.target.value)}
-                  />
-                </label>
-              </div>
-            ) : null}
-
-            {dialogError ? (
-              <p className="mb-3 text-sm text-red-600">{dialogError}</p>
-            ) : null}
-
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                disabled={saving}
-                onClick={closeReceive}
-                className="min-w-28 rounded-lg border border-[#e2e8f0] px-4 py-2 text-sm text-slate-600 disabled:opacity-60"
-              >
-                Back
-              </button>
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => setConfirmReceiptOpen(true)}
-                className="min-w-36 rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white transition hover:bg-blue-700 disabled:opacity-60"
-              >
-                Confirm Receipt
-              </button>
-            </div>
+                  </tr>;
+                })}
+              </tbody>
+            </table>
+          </div>
+          {dialogError ? <p role="alert" className="mt-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{dialogError}</p> : null}
+          <div className="mt-5 flex justify-end gap-2">
+            <button type="button" disabled={saving} onClick={closeReceive} className="rounded-lg border border-[#e2e8f0] px-4 py-2 text-sm text-slate-600 disabled:opacity-60">Back</button>
+            <button type="button" disabled={saving} onClick={beginConfirmReceipt} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:opacity-60">Confirm Receipt</button>
+          </div>
         </section>
       ) : null}
       {selectedPO && confirmReceiptOpen ? (
@@ -642,7 +542,7 @@ function ReceiveOrdersPageView() {
               Confirm Order Receipt?
             </h2>
             <p id="confirm-receipt-message" className="mt-2 text-sm leading-6 text-slate-600">
-              Verify the received quantity and bin storage location before updating inventory for {selectedPO.line.product.name}.
+              Confirm the quantities and storage locations for all {selectedPO.lines.length} receivable line items. Stock and receipt records will update together.
             </p>
             <div className="mt-6 flex justify-end gap-2">
               <button

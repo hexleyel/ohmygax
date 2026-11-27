@@ -231,6 +231,7 @@ model Delivery {
   address        String         @db.Text
   status         String         @default("pending") @db.VarChar(30)
   eta            DateTime?
+  delivery_fee   Decimal        @default(0) @db.Decimal(12, 2)
   total_amount   Decimal        @default(0) @db.Decimal(12, 2)
   created_at     DateTime       @default(now())
   completed_at   DateTime?
@@ -254,6 +255,7 @@ model DeliveryItem {
   product_id  Int
   quantity    Int      @default(0)
   without_cylinder_qty Int @default(0)
+  returned_cylinder_qty Int @default(0)
   cylinder_fee Decimal  @default(0) @db.Decimal(12, 2)
   delivery    Delivery @relation(fields: [delivery_id], references: [delivery_id])
   product     Product  @relation(fields: [product_id], references: [product_id])

@@ -24,7 +24,7 @@ type Transaction = {
   change_amount: number | null;
 };
 
-const CASH_DENOMINATIONS = [1000, 500, 200, 100, 50, 20, 10, 5, 1];
+const CASH_DENOMINATIONS = [1000, 500, 200, 100, 50, 20, 10, 5, 1, 0.01];
 type DenominationCounts = Record<number, string>;
 
 function emptyDenominations(): DenominationCounts {
@@ -32,10 +32,11 @@ function emptyDenominations(): DenominationCounts {
 }
 
 function denominationTotal(counts: DenominationCounts) {
-  return CASH_DENOMINATIONS.reduce(
-    (total, denomination) => total + denomination * (Number(counts[denomination]) || 0),
+  const totalCents = CASH_DENOMINATIONS.reduce(
+    (cents, denomination) => cents + Math.round(denomination * 100) * (Number(counts[denomination]) || 0),
     0,
   );
+  return totalCents / 100;
 }
 
 function hasValidDenominationEntry(counts: DenominationCounts) {
@@ -45,10 +46,6 @@ function hasValidDenominationEntry(counts: DenominationCounts) {
   return enteredQuantities.length > 0 && enteredQuantities.every(
     (quantity) => Number.isInteger(Number(quantity)) && Number(quantity) >= 0,
   );
-}
-
-function pesoWhole(value: number) {
-  return `₱${Math.round(value).toLocaleString("en-PH")}`;
 }
 
 function pesoMoney(value: number) {
@@ -83,7 +80,7 @@ function DenominationCounter({
             }}
           />
           <span className="mt-2 block text-xs font-medium tabular-nums text-slate-500">
-            Sub-Total: {pesoMoney(denomination * (Number(counts[denomination]) || 0))}
+            Sub-Total: {pesoMoney(Math.round(denomination * 100) * (Number(counts[denomination]) || 0) / 100)}
           </span>
         </label>
       ))}
@@ -182,9 +179,9 @@ export default function CashManagementPage() {
     0,
   );
   const beginningBalance = Number(openSession?.beginning_balance || 0);
-  const expectedCash = beginningBalance + cashSales;
+  const expectedCash = Math.round((beginningBalance + cashSales) * 100) / 100;
   const actualCashCounted = denominationTotal(countedDenominations);
-  const variance = actualCashCounted - expectedCash;
+  const variance = Math.round((actualCashCounted - expectedCash) * 100) / 100;
   const varianceText = variance < 0
     ? `-${pesoMoney(Math.abs(variance))}`
     : `${variance > 0 ? "+" : ""}${pesoMoney(variance)}`;
@@ -363,7 +360,7 @@ export default function CashManagementPage() {
           <span>
             This ends the current shift and locks today&apos;s totals. Counted cash:{" "}
             <strong className="text-slate-900">
-              {pesoWhole(denominationTotal(countedDenominations))}
+              {pesoMoney(denominationTotal(countedDenominations))}
             </strong>
           </span>
         }

@@ -7,6 +7,7 @@ import { loadSettings } from "@/lib/settings";
 import { cylinderCategoryCodes } from "@/lib/categories";
 import { normalizePhMobile, PH_MOBILE_HINT } from "@/lib/validation";
 import { calculateVatAmount } from "@/lib/calc";
+import { isCylinderProduct } from "@/lib/productCategories";
 
 type RouteParams = { params: Promise<{ id: string }> };
 type Item = { product_id: number; quantity: number; without_cylinder_qty?: number; withoutCylinderQty?: number; withoutCylinder?: boolean };
@@ -69,7 +70,7 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
     const productMap = new Map(products.map((product) => [product.product_id, product]));
     const lineData = items.map((item) => {
       const product = productMap.get(item.product_id)!;
-      const isCylinder = cylinderCodes.has(product.category);
+      const isCylinder = isCylinderProduct(product, cylinderCodes);
       const withoutQty = isCylinder ? Math.min(Math.max(item.without_cylinder_qty || 0, 0), item.quantity) : 0;
       const cylinderFee = Number((settings.cylinderFee * withoutQty).toFixed(2));
       return {
@@ -82,17 +83,18 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
     const subtotal = Number(items.reduce((sum, item) => sum + item.quantity * Number(productMap.get(item.product_id)?.selling_price || 0), 0).toFixed(2));
     const bulkDiscount = Number(items.reduce((sum, item) => {
       const product = productMap.get(item.product_id)!;
-      return sum + (cylinderCodes.has(product.category) && item.quantity >= settings.bulkDiscountThreshold
+      return sum + (isCylinderProduct(product, cylinderCodes) && item.quantity >= settings.bulkDiscountThreshold
         ? item.quantity * Number(product.selling_price) * settings.bulkDiscountRate / 100
         : 0);
     }, 0).toFixed(2));
     const cylinderFees = Number(lineData.reduce((sum, item) => sum + item.cylinder_fee, 0).toFixed(2));
+    const deliveryFees = Number(lineData.reduce((sum, item) => sum + (isCylinderProduct(productMap.get(item.product_id), cylinderCodes) ? item.quantity * 15 : 0), 0).toFixed(2));
     const vatAmount = calculateVatAmount(subtotal, settings.vatRate);
-    const total_amount = Number((subtotal + cylinderFees - bulkDiscount).toFixed(2));
+    const total_amount = Number((subtotal + cylinderFees + deliveryFees - bulkDiscount).toFixed(2));
     const updated = await db.$transaction(async (tx) => {
       await tx.delivery.update({
         where: { delivery_id: deliveryId },
-        data: { customer_id: customerId, address, eta: deliveryDate, notes: notes || null, total_amount, payment_method: paymentMethod, gcash_mobile: gcashMobile, gcash_reference: gcashReference },
+        data: { customer_id: customerId, address, eta: deliveryDate, notes: notes || null, total_amount, delivery_fee: deliveryFees, payment_method: paymentMethod, gcash_mobile: gcashMobile, gcash_reference: gcashReference },
       });
       await tx.deliveryItem.deleteMany({ where: { delivery_id: deliveryId } });
       await tx.deliveryItem.createMany({

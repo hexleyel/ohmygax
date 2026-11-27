@@ -27,6 +27,17 @@ export async function getPurchaseOrder(id: number) {
   return res.json();
 }
 
+export async function updatePurchaseOrder(id: number, items: { item_id: number | null; product_id: number; quantity: number; unit_cost: number }[]) {
+  const res = await fetch(`/api/purchase-orders/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ items }),
+  });
+  const result = await res.json();
+  if (!res.ok) throw new Error(result.error || "Failed to update purchase order");
+  return result;
+}
+
 export async function createPurchaseOrder(data: Record<string, any>) {
   const res = await fetch("/api/purchase-orders", {
     method: "POST",
@@ -68,6 +79,20 @@ export async function receivePurchaseOrderLine(
   });
   const result = await res.json();
   if (!res.ok) throw new Error(result.error || "Failed to receive this line");
+  return result;
+}
+
+export async function receivePurchaseOrderLines(
+  poId: number,
+  items: { item_id: number; status: string; received_qty: number; location: string; note?: string }[],
+) {
+  const res = await fetch(`/api/purchase-orders/${poId}/receive`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ items }),
+  });
+  const result = await res.json();
+  if (!res.ok) throw new Error(result.error || "Failed to receive purchase order lines");
   return result;
 }
 

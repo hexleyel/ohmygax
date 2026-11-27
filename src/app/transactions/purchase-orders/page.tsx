@@ -9,6 +9,7 @@ import {
   confirmPurchaseOrder,
   createPurchaseOrder,
   listPurchaseOrders,
+  updatePurchaseOrder,
 } from "@/utils/api-services/purchaseOrderService";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import Pagination, { clampPage, pageSlice } from "@/components/Pagination";
@@ -50,11 +51,10 @@ type Product = {
   name: string;
   category: string;
   uom: string;
-  last_unit_cost: number | null;
   base_price: number;
 };
 
-type Category = { category_id: number; code: string; name: string; is_cylinder?: boolean };
+type Category = { category_id: number; code: string; name: string };
 
 type PO = {
   po_id: number;
@@ -119,8 +119,11 @@ function PurchaseOrdersPageView() {
   const [duplicateWarning, setDuplicateWarning] = useState("");
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [confirmTarget, setConfirmTarget] = useState<PO | null>(null);
+  const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
   const [confirmModalMode, setConfirmModalMode] = useState<"view" | "create">("create");
   const [confirmLines, setConfirmLines] = useState<ConfirmationLine[]>([]);
+  const [confirmBaseline, setConfirmBaseline] = useState("");
+  const [successNotice, setSuccessNotice] = useState("");
   const [activeConfirmDropdown, setActiveConfirmDropdown] = useState<string | null>(null);
   const [cancelTarget, setCancelTarget] = useState<PO | null>(null);
   const [saving, setSaving] = useState(false);
@@ -390,7 +393,7 @@ function PurchaseOrdersPageView() {
     setError("");
     setViewing(null);
     setConfirmModalMode(mode);
-    setConfirmLines(order.items.map((item) => {
+    const initialLines = order.items.map((item) => {
       const product = products.find((row) => row.sku === item.product.sku);
       const family = product ? baseProductLabel(product) : "";
       return {
@@ -406,7 +409,9 @@ function PurchaseOrdersPageView() {
         quantity: String(item.quantity),
         unit_cost: String(item.unit_cost),
       };
-    }));
+    });
+    setConfirmLines(initialLines);
+    setConfirmBaseline(JSON.stringify(initialLines.map(({ item_id, product_id, quantity, unit_cost }) => ({ item_id, product_id, quantity: Number(quantity), unit_cost: Number(unit_cost) }))));
     setActiveConfirmDropdown(null);
     setConfirmTarget(order);
   }
@@ -456,7 +461,7 @@ function PurchaseOrdersPageView() {
       category_code: product.category,
       category_search: categoryName(product.category),
       variant_search: productVariantLabel(product),
-      unit_cost: Number(product.last_unit_cost ?? product.base_price).toFixed(2),
+      unit_cost: Number(product.base_price).toFixed(2),
     });
     setActiveConfirmDropdown(null);
   }
@@ -473,6 +478,61 @@ function PurchaseOrdersPageView() {
     const unitCost = Number(line.unit_cost);
     return sum + (Number.isFinite(quantity) ? quantity : 0) * (Number.isFinite(unitCost) ? unitCost : 0);
   }, 0);
+  const canEditIssuedOrder = Boolean(user?.role === "admin" && confirmTarget?.status === "issued");
+  const confirmationPayload = confirmLines.map(({ item_id, product_id, quantity, unit_cost }) => ({ item_id: item_id > 0 ? item_id : null, product_id, quantity: Number(quantity), unit_cost: Number(unit_cost) }));
+  const currentConfirmationSignature = JSON.stringify(confirmationPayload);
+  const confirmationDirty = currentConfirmationSignature !== confirmBaseline;
+  const confirmationInvalid = confirmationPayload.length === 0 || confirmationPayload.some((item) => !Number.isInteger(item.product_id) || item.product_id < 1 || !Number.isInteger(item.quantity) || item.quantity < 1 || !Number.isFinite(item.unit_cost) || item.unit_cost < 0);
+
+  async function saveIssuedOrder() {
+    if (!confirmTarget || !canEditIssuedOrder) return;
+    if (confirmationInvalid) {
+      setError("Add at least one line and choose a product, category, and UOM / size with a positive whole-number quantity and non-negative unit price for every line.");
+      return;
+    }
+    if (!confirmationDirty) return;
+    setSaving(true);
+    setError("");
+    try {
+      const updated = await updatePurchaseOrder(confirmTarget.po_id, confirmationPayload);
+      setConfirmTarget(updated);
+      setConfirmLines(updated.items.map((item: PO["items"][number]) => {
+        const product = products.find((row) => row.sku === item.product.sku);
+        return { ...emptyLine, item_id: item.id, product_id: product?.product_id ?? 0, product_code: product?.sku ?? item.product.sku, product_family: product ? baseProductLabel(product) : "", product_search: product ? baseProductLabel(product) : item.product.name, category_code: product?.category ?? "", category_search: product ? categoryName(product.category) : "", variant_search: product ? productVariantLabel(product) : item.product.name, quantity: String(item.quantity), unit_cost: String(item.unit_cost) };
+      }));
+      setConfirmBaseline(
+        JSON.stringify(
+          (updated.items as PO["items"]).map((item) => ({
+            item_id: item.id,
+            product_id: products.find((product) => product.sku === item.product.sku)?.product_id ?? 0,
+            quantity: Number(item.quantity),
+            unit_cost: Number(item.unit_cost),
+          })),
+        ),
+      );
+      setSuccessNotice("Purchase order changes saved.");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save purchase order changes.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function closeConfirmationModal() {
+    if (canEditIssuedOrder && confirmationDirty) {
+      setDiscardConfirmOpen(true);
+      return;
+    }
+    setConfirmTarget(null);
+    setError("");
+  }
+
+  function discardPurchaseOrderChanges() {
+    setDiscardConfirmOpen(false);
+    setConfirmTarget(null);
+    setError("");
+  }
 
   const filteredOrders = orders.filter((order) =>
     statusFilter === "all" || order.status === statusFilter,
@@ -996,6 +1056,7 @@ function PurchaseOrdersPageView() {
         onCancel={() => setConfirmOpen(false)}
       />
 
+      {successNotice ? <div role="status" className="fixed right-5 top-5 z-[100] rounded-lg bg-emerald-700 px-4 py-3 text-sm font-semibold text-white shadow-lg">{successNotice}<button type="button" aria-label="Dismiss notification" className="ml-3" onClick={() => setSuccessNotice("")}>×</button></div> : null}
       {confirmTarget ? (
         <div className="fixed inset-0 z-[70] flex items-start justify-center overflow-y-auto bg-slate-900/50 p-4">
           <section className="my-6 max-h-[85vh] w-full max-w-4xl overflow-y-auto rounded-2xl bg-white shadow-xl">
@@ -1047,40 +1108,56 @@ function PurchaseOrdersPageView() {
                       <div key={itemKey} className="grid min-w-0 grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)_minmax(0,1.3fr)_minmax(56px,0.6fr)_minmax(0,1fr)_minmax(0,1fr)_32px] items-center gap-2 border-b border-slate-100 py-3">
                           <div className="relative min-w-0">
                             <span className="sr-only">Product</span>
-                            <input aria-label="Product" role="combobox" aria-expanded={activeConfirmDropdown === productKey} aria-controls={`confirm-options-${productKey}`} autoComplete="off" placeholder="Product" value={line.product_search} className="w-full rounded-md border border-slate-300 px-2 py-2 text-sm" onFocus={() => setActiveConfirmDropdown(productKey)} onChange={(event) => { updateConfirmationLine(itemKey, { product_id: 0, product_code: "", product_family: "", product_search: event.target.value, category_code: "", category_search: "", variant_search: "", unit_cost: "" }); setActiveConfirmDropdown(productKey); }} />
-                            {activeConfirmDropdown === productKey ? <div id={`confirm-options-${productKey}`} role="listbox" className="absolute left-0 top-full z-50 mt-1 max-h-52 w-full overflow-y-auto rounded-md border border-slate-200 bg-white py-1 shadow-xl">{Array.from(new Set(confirmationSupplierProducts.map(baseProductLabel))).filter((label) => !productQuery || label.toLocaleLowerCase().includes(productQuery) || confirmationSupplierProducts.some((product) => baseProductLabel(product) === label && product.name.toLocaleLowerCase().includes(productQuery))).map((label) => <button key={label} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => selectConfirmationFamily(itemKey, label)} className="block w-full px-3 py-2 text-left text-sm hover:bg-blue-50">{label}</button>)}</div> : null}
+                            <input aria-label="Product" disabled={confirmModalMode === "view" && !canEditIssuedOrder} role="combobox" aria-expanded={activeConfirmDropdown === productKey} aria-controls={`confirm-options-${productKey}`} autoComplete="off" placeholder="Product" value={line.product_search} className="w-full rounded-md border border-slate-300 px-2 py-2 text-sm disabled:bg-slate-100" onFocus={() => setActiveConfirmDropdown(productKey)} onChange={(event) => { updateConfirmationLine(itemKey, { product_id: 0, product_code: "", product_family: "", product_search: event.target.value, category_code: "", category_search: "", variant_search: "", unit_cost: "" }); setActiveConfirmDropdown(productKey); }} />
+                            {activeConfirmDropdown === productKey && (confirmModalMode === "create" || canEditIssuedOrder) ? <div id={`confirm-options-${productKey}`} role="listbox" className="absolute left-0 top-full z-50 mt-1 max-h-52 w-full overflow-y-auto rounded-md border border-slate-200 bg-white py-1 shadow-xl">{Array.from(new Set(confirmationSupplierProducts.map(baseProductLabel))).filter((label) => !productQuery || label.toLocaleLowerCase().includes(productQuery) || confirmationSupplierProducts.some((product) => baseProductLabel(product) === label && product.name.toLocaleLowerCase().includes(productQuery))).map((label) => <button key={label} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => selectConfirmationFamily(itemKey, label)} className="block w-full px-3 py-2 text-left text-sm hover:bg-blue-50">{label}</button>)}</div> : null}
                           </div>
                           <div className="relative min-w-0">
                             <span className="sr-only">Category</span>
-                            <input aria-label="Category" role="combobox" aria-expanded={activeConfirmDropdown === categoryKey} aria-controls={`confirm-options-${categoryKey}`} autoComplete="off" placeholder="Category" value={line.category_search} className="w-full rounded-md border border-slate-300 px-2 py-2 text-sm" onFocus={() => setActiveConfirmDropdown(categoryKey)} onChange={(event) => { updateConfirmationLine(itemKey, { product_id: 0, product_code: "", product_family: "", product_search: "", category_code: "", category_search: event.target.value, variant_search: "", unit_cost: "" }); setActiveConfirmDropdown(categoryKey); }} />
-                            {activeConfirmDropdown === categoryKey ? <div id={`confirm-options-${categoryKey}`} role="listbox" className="absolute left-0 top-full z-50 mt-1 max-h-52 w-48 overflow-y-auto rounded-md border border-slate-200 bg-white py-1 shadow-xl">{categories.filter((category) => confirmationSupplierCategoryCodes.has(category.code) && (!categoryQuery || `${category.name} ${category.code}`.toLocaleLowerCase().includes(categoryQuery))).map((category) => <button key={category.category_id} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => selectConfirmationCategory(itemKey, category.code)} className="block w-full px-3 py-2 text-left text-sm hover:bg-blue-50">{category.code.toLocaleLowerCase() === "cylinder" ? "Cylinder" : category.name}</button>)}</div> : null}
+                            <input aria-label="Category" disabled={confirmModalMode === "view" && !canEditIssuedOrder} role="combobox" aria-expanded={activeConfirmDropdown === categoryKey} aria-controls={`confirm-options-${categoryKey}`} autoComplete="off" placeholder="Category" value={line.category_search} className="w-full rounded-md border border-slate-300 px-2 py-2 text-sm" onFocus={() => setActiveConfirmDropdown(categoryKey)} onChange={(event) => { updateConfirmationLine(itemKey, { product_id: 0, product_code: "", product_family: "", product_search: "", category_code: "", category_search: event.target.value, variant_search: "", unit_cost: "" }); setActiveConfirmDropdown(categoryKey); }} />
+                            {activeConfirmDropdown === categoryKey && (confirmModalMode === "create" || canEditIssuedOrder) ? <div id={`confirm-options-${categoryKey}`} role="listbox" className="absolute left-0 top-full z-50 mt-1 max-h-52 w-48 overflow-y-auto rounded-md border border-slate-200 bg-white py-1 shadow-xl">{categories.filter((category) => confirmationSupplierCategoryCodes.has(category.code) && (!categoryQuery || `${category.name} ${category.code}`.toLocaleLowerCase().includes(categoryQuery))).map((category) => <button key={category.category_id} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => selectConfirmationCategory(itemKey, category.code)} className="block w-full px-3 py-2 text-left text-sm hover:bg-blue-50">{category.code.toLocaleLowerCase() === "cylinder" ? "Cylinder" : category.name}</button>)}</div> : null}
                           </div>
                           <div className="relative min-w-0">
                             <span className="sr-only">UOM / Size</span>
-                            <input aria-label="UOM / Size" role="combobox" aria-expanded={activeConfirmDropdown === uomKey} aria-controls={`confirm-options-${uomKey}`} autoComplete="off" disabled={!line.category_code} placeholder="UOM / Size" value={line.variant_search} className="w-full rounded-md border border-slate-300 px-2 py-2 text-sm disabled:bg-slate-100" onFocus={() => setActiveConfirmDropdown(uomKey)} onChange={(event) => { updateConfirmationLine(itemKey, { product_id: 0, product_code: "", variant_search: event.target.value, unit_cost: "" }); setActiveConfirmDropdown(uomKey); }} />
-                            {activeConfirmDropdown === uomKey && line.category_code ? <div id={`confirm-options-${uomKey}`} role="listbox" className="absolute left-0 top-full z-50 mt-1 max-h-52 w-64 overflow-y-auto rounded-md border border-slate-200 bg-white py-1 shadow-xl">{matchingProducts.map((product) => <button key={product.product_id} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => selectConfirmationProduct(itemKey, product)} className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm hover:bg-blue-50"><span>{productVariantLabel(product)}</span><span className="text-xs text-slate-500">{product.sku}</span></button>)}</div> : null}
+                            <input aria-label="UOM / Size" role="combobox" aria-expanded={activeConfirmDropdown === uomKey} aria-controls={`confirm-options-${uomKey}`} autoComplete="off" disabled={!line.category_code || (confirmModalMode === "view" && !canEditIssuedOrder)} placeholder="UOM / Size" value={line.variant_search} className="w-full rounded-md border border-slate-300 px-2 py-2 text-sm disabled:bg-slate-100" onFocus={() => setActiveConfirmDropdown(uomKey)} onChange={(event) => { updateConfirmationLine(itemKey, { product_id: 0, product_code: "", variant_search: event.target.value, unit_cost: "" }); setActiveConfirmDropdown(uomKey); }} />
+                            {activeConfirmDropdown === uomKey && line.category_code && (confirmModalMode === "create" || canEditIssuedOrder) ? <div id={`confirm-options-${uomKey}`} role="listbox" className="absolute left-0 top-full z-50 mt-1 max-h-52 w-64 overflow-y-auto rounded-md border border-slate-200 bg-white py-1 shadow-xl">{matchingProducts.map((product) => <button key={product.product_id} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => selectConfirmationProduct(itemKey, product)} className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm hover:bg-blue-50"><span>{productVariantLabel(product)}</span><span className="text-xs text-slate-500">{product.sku}</span></button>)}</div> : null}
                           </div>
-                        <span className="text-right tabular-nums"><input aria-label="Quantity" type="number" min="1" step="1" value={line.quantity} onChange={(event) => updateConfirmationLine(itemKey, { quantity: event.target.value })} className="no-print w-full rounded-md border border-slate-300 px-2 py-2 text-right tabular-nums" /><span className="print-only">{line.quantity}</span></span>
-                        <span className="relative block text-right tabular-nums"><span aria-hidden="true" className="no-print pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-slate-500">₱</span><input aria-label="Unit price" type="number" min="0" step="0.01" value={line.unit_cost} onChange={(event) => updateConfirmationLine(itemKey, { unit_cost: event.target.value })} className="no-print w-full rounded-md border border-slate-300 py-2 pl-5 pr-2 text-right tabular-nums" /><span className="print-only">{peso(unitPrice)}</span></span>
+                        <span className="text-right tabular-nums"><input aria-label="Quantity" disabled={confirmModalMode === "view" && !canEditIssuedOrder} type="number" min="1" step="1" value={line.quantity} onChange={(event) => updateConfirmationLine(itemKey, { quantity: event.target.value })} className="no-print w-full rounded-md border border-slate-300 px-2 py-2 text-right tabular-nums" /><span className="print-only">{line.quantity}</span></span>
+                        <span aria-label="Unit price" className="text-right tabular-nums"><span className="no-print">{peso(unitPrice)}</span><span className="print-only">{peso(unitPrice)}</span></span>
                         <span className="text-right font-medium tabular-nums">{peso((Number.isFinite(quantity) ? quantity : 0) * (Number.isFinite(unitPrice) ? unitPrice : 0))}</span>
-                        <button type="button" aria-label="Remove item" title="Remove item" disabled={confirmLines.length <= 1} onClick={() => setConfirmLines((current) => current.length <= 1 ? current : current.filter((row) => row.item_id !== itemKey))} className="no-print mx-auto flex h-8 w-8 items-center justify-center rounded-md border border-slate-300 text-slate-600 hover:border-red-400 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40">×</button>
+                        <button type="button" aria-label="Remove item" title="Remove item" disabled={confirmLines.length <= 1 || (confirmModalMode === "view" && !canEditIssuedOrder)} onClick={() => setConfirmLines((current) => current.length <= 1 ? current : current.filter((row) => row.item_id !== itemKey))} className="no-print mx-auto flex h-8 w-8 items-center justify-center rounded-md border border-slate-300 text-slate-600 hover:border-red-400 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40">×</button>
                       </div>
                     );
                   })}
                 </div>
               </div>
-              <button type="button" onClick={addConfirmationLine} className="no-print mt-3 text-sm font-semibold text-blue-700 hover:text-blue-800">+ Add line</button>
+              {(confirmModalMode === "create" || canEditIssuedOrder) ? <button type="button" onClick={addConfirmationLine} className="no-print mt-3 text-sm font-semibold text-blue-700 hover:text-blue-800">+ Add line</button> : null}
               <div className="mt-4 flex justify-end border-t border-slate-200 pt-4 text-base font-bold text-slate-900">
                 <span className="mr-6">Total</span><span className="tabular-nums">{peso(confirmationTotal)}</span>
               </div>
+              {canEditIssuedOrder && confirmationInvalid ? <p role="alert" className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">Add at least one line and select a valid product, category, and UOM / size. Quantity must be a positive whole number and unit price cannot be negative.</p> : null}
               {error ? <p role="alert" className="mt-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p> : null}
             </div>
             <div className="no-print flex flex-wrap justify-end gap-3 border-t border-slate-200 bg-slate-50 px-6 py-4 md:px-8">
               <button type="button" onClick={() => window.print()} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100">Print</button>
-              <button type="button" onClick={() => setConfirmTarget(null)} disabled={saving} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50">Close</button>
+              <button type="button" onClick={closeConfirmationModal} disabled={saving} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50">Close</button>
+              {canEditIssuedOrder ? <button type="button" onClick={saveIssuedOrder} disabled={!confirmationDirty || confirmationInvalid || saving} className="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50">{saving ? "Saving..." : "Save Changes"}</button> : null}
               {confirmModalMode === "create" ? (
                 <button type="button" onClick={confirmOrder} disabled={saving} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50">{saving ? "Confirming…" : "Confirm Order"}</button>
               ) : null}
+            </div>
+          </section>
+        </div>
+      ) : null}
+
+      {discardConfirmOpen ? (
+        <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/60 p-4">
+          <section role="alertdialog" aria-modal="true" aria-labelledby="discard-po-title" aria-describedby="discard-po-message" className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+            <div className="mb-4 flex h-11 w-11 items-center justify-center rounded-full bg-red-50 text-xl font-bold text-red-600" aria-hidden="true">!</div>
+            <h2 id="discard-po-title" className="text-lg font-bold text-slate-900">Discard unsaved changes?</h2>
+            <p id="discard-po-message" className="mt-2 text-sm leading-6 text-slate-600">Your purchase order edits have not been saved. Discard them and close this order?</p>
+            <div className="mt-6 flex flex-wrap justify-end gap-3">
+              <button type="button" onClick={() => setDiscardConfirmOpen(false)} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">Keep Editing</button>
+              <button type="button" onClick={discardPurchaseOrderChanges} className="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700">Discard Changes</button>
             </div>
           </section>
         </div>

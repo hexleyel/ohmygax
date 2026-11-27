@@ -4,30 +4,31 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { listProducts, updateProduct } from "@/utils/api-services/productService";
 import { getSettings } from "@/utils/api-services/settingsService";
-import {
-  calculateSellingPrice,
-  validateMarginPricing,
-} from "@/lib/calc";
 import AdminOnly from "@/components/AdminOnly";
 import ConfirmDialog from "@/components/ConfirmDialog";
+import { calculateMarginPct, calculateSellingPrice } from "@/lib/calc";
 
 type Product = {
   product_id: number;
   sku: string;
   name: string;
-  base_price: number;
-  margin_pct: number;
-  selling_price: number;
+  base_price: number | string | null;
+  selling_price: number | string | null;
 };
 
-type Draft = { base: string; margin: string; selling: string };
+type Draft = { base: string; margin: string; selling: string; pricingMode: "margin" | "selling" };
+
+function readPrice(value: unknown): number | null {
+  if (value === null || value === undefined || (typeof value === "string" && value.trim() === "")) return null;
+  const amount = Number(value);
+  return Number.isFinite(amount) ? amount : null;
+}
 
 function PriceManagementPageView() {
   const [products, setProducts] = useState<Product[]>([]);
   const [drafts, setDrafts] = useState<Record<number, Draft>>({});
   const [error, setError] = useState("");
   const [currentVat, setCurrentVat] = useState("");
-  const [defaultMarkup, setDefaultMarkup] = useState("10");
   const [loading, setLoading] = useState(true);
   const [priceToSave, setPriceToSave] = useState<Product | null>(null);
   const [savingPrice, setSavingPrice] = useState(false);
@@ -39,9 +40,14 @@ function PriceManagementPageView() {
         listProducts(),
         getSettings(),
       ]);
-      setProducts(productData);
+      setProducts(Array.isArray(productData)
+        ? productData.map((product) => ({
+            ...product,
+            base_price: readPrice(product.base_price),
+            selling_price: readPrice(product.selling_price),
+          }))
+        : []);
       setCurrentVat(settings.vat_rate || "0");
-      setDefaultMarkup(settings.default_markup_pct || "10");
     } finally {
       setLoading(false);
     }
@@ -52,86 +58,62 @@ function PriceManagementPageView() {
   }, []);
 
   function draftFor(product: Product): Draft {
-    const pending = Number(product.base_price) <= 0 || Number(product.selling_price) <= 0;
+    const base = readPrice(product.base_price);
+    const selling = readPrice(product.selling_price);
+    const pending = base === null || selling === null || base <= 0 || selling <= 0;
     return (
       drafts[product.product_id] ?? {
-        base: String(product.base_price),
-        margin: pending ? defaultMarkup : String(product.margin_pct),
-        selling: pending ? "" : Number(product.selling_price).toFixed(2),
+        base: base === null ? "" : String(base),
+        margin: String(pending ? 0 : calculateMarginPct(base, selling) ?? 0),
+        selling: pending || selling === null ? "" : selling.toFixed(2),
+        pricingMode: "margin",
       }
     );
-  }
-
-  /** Editing either field recomputes the other, so the two never disagree. */
-  function editMargin(product: Product, margin: string) {
-    const base = Number(draftFor(product).base);
-    setDrafts((current) => ({
-      ...current,
-      [product.product_id]: {
-        ...draftFor(product),
-        margin,
-        selling: base > 0 && margin.trim()
-          ? calculateSellingPrice(base, Number(margin), Number(currentVat)).toFixed(2)
-          : "",
-      },
-    }));
   }
 
   function editSelling(product: Product, selling: string) {
     const draft = draftFor(product);
     const base = Number(draft.base);
-    setDrafts((current) => ({
-      ...current,
-      [product.product_id]: {
-        ...draft,
-        // Null base means the margin is undefined; keep the previous value
-        // rather than showing NaN while the user is still typing.
-        margin: base > 0
-          ? (((Number(selling || 0) / (1 + Number(currentVat) / 100) - base) / base) * 100).toFixed(2)
-          : draft.margin,
-        selling,
-      },
-    }));
+    const amount = Number(selling);
+    const margin = selling.trim() && Number.isFinite(base) && base > 0 && Number.isFinite(amount)
+      ? String(calculateMarginPct(base, amount) ?? 0)
+      : draft.margin;
+    setDrafts((current) => ({ ...current, [product.product_id]: { ...draft, selling, margin, pricingMode: "selling" } }));
   }
 
   function editBase(product: Product, base: string) {
     const draft = draftFor(product);
-    setDrafts((current) => ({
-      ...current,
-      [product.product_id]: {
-        ...draft,
-        base,
-        selling: base.trim() && draft.margin.trim()
-          ? calculateSellingPrice(Number(base), Number(draft.margin), Number(currentVat)).toFixed(2)
-          : "",
-      },
-    }));
+    const baseAmount = Number(base);
+    const margin = Number(draft.margin);
+    const selling = base.trim() && draft.margin.trim() && Number.isFinite(baseAmount) && Number.isFinite(margin)
+      ? calculateSellingPrice(baseAmount, margin).toFixed(2)
+      : draft.selling;
+    setDrafts((current) => ({ ...current, [product.product_id]: { ...draft, base, selling, pricingMode: "margin" } }));
+  }
+
+  function editMargin(product: Product, margin: string) {
+    const draft = draftFor(product);
+    const base = Number(draft.base);
+    const marginAmount = Number(margin);
+    const selling = draft.base.trim() && margin.trim() && Number.isFinite(base) && Number.isFinite(marginAmount)
+      ? calculateSellingPrice(base, marginAmount).toFixed(2)
+      : draft.selling;
+    setDrafts((current) => ({ ...current, [product.product_id]: { ...draft, margin, selling, pricingMode: "margin" } }));
   }
 
   async function savePrice(product: Product) {
     setError("");
     const draft = draftFor(product);
     const base = Number(draft.base);
+    const margin = Number(draft.margin);
+    const selling = Number(draft.selling);
 
-    const margin_pct = Number(draft.margin);
-
-    if (!draft.base.trim() || !draft.margin.trim()) {
-      setError(`${product.name}: enter both the base price and margin before saving.`);
+    if (!draft.base.trim() || !Number.isFinite(base) || base < 0 || !draft.margin.trim() || !Number.isFinite(margin)) {
+      setError(`${product.name}: enter a valid base price and margin before saving.`);
       return;
     }
-
-    // Same rule the API applies, so the two can't disagree.
-    const pricingProblem = validateMarginPricing(base, margin_pct);
-    if (pricingProblem) {
-      setError(`${product.name}: ${pricingProblem}`);
-      return;
-    }
-    if (Number(draft.selling) < 0) {
-      setError(`${product.name}: selling price can't be negative.`);
-      return;
-    }
-    if (calculateSellingPrice(base, margin_pct, Number(currentVat)) <= 0) {
-      setError(`${product.name}: selling price must be above 0.`);
+    if (!Number.isFinite(selling) || selling <= 0) {
+      setError(`${product.name}: selling price must be above ₱0.00.`);
       return;
     }
 
@@ -144,9 +126,21 @@ function PriceManagementPageView() {
     const draft = draftFor(product);
     const base = Number(draft.base);
     const margin_pct = Number(draft.margin);
+    const selling_price = Number(draft.selling);
+    if (
+      !draft.base.trim() || !Number.isFinite(base) || base < 0 ||
+      !draft.margin.trim() || !Number.isFinite(margin_pct) ||
+      !draft.selling.trim() || !Number.isFinite(selling_price) || selling_price <= 0
+    ) {
+      setError(`${product.name}: enter valid base, margin, and selling prices before saving.`);
+      setPriceToSave(null);
+      return;
+    }
     setSavingPrice(true);
     try {
-      await updateProduct(product.product_id, { base_price: base, margin_pct });
+      await updateProduct(product.product_id, draft.pricingMode === "selling"
+        ? { base_price: base, selling_price }
+        : { base_price: base, margin_pct });
       setDrafts((current) => {
         const next = { ...current };
         delete next[product.product_id];
@@ -174,31 +168,19 @@ function PriceManagementPageView() {
         </p>
       </div>
 
-      <div className="mb-6 grid gap-4 md:grid-cols-2">
-        <div className="w-full rounded-2xl border border-[#e2e8f0] bg-[#ffffff] p-5">
-          <p className="mb-1 text-xs uppercase tracking-wide text-slate-500">
-            VAT Rate
-          </p>
-          <p className="mb-4 text-3xl font-semibold text-blue-600">
-            {currentVat}% VAT
-          </p>
+      <div className="mb-4">
+        <div className="flex min-h-12 items-center justify-between gap-4 rounded-xl border border-[#e2e8f0] bg-[#ffffff] px-4 py-2">
+          <div className="flex items-center gap-2">
+            <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
+              VAT Rate
+            </p>
+            <span className="rounded-full bg-blue-50 px-2.5 py-1 text-sm font-semibold tabular-nums text-blue-700">
+              {currentVat}% VAT
+            </span>
+          </div>
           <Link
             href="/settings"
-            className="block w-full rounded-lg border border-[#e2e8f0] px-4 py-2 text-center text-sm font-semibold text-slate-600 transition hover:border-blue-600 hover:text-blue-700"
-          >
-            Open Settings
-          </Link>
-        </div>
-        <div className="w-full rounded-2xl border border-[#e2e8f0] bg-white p-5">
-          <p className="mb-1 text-xs uppercase tracking-wide text-slate-500">
-            Default Markup
-          </p>
-          <p className="mb-4 text-3xl font-semibold text-blue-600">
-            {defaultMarkup}% Default Markup
-          </p>
-          <Link
-            href="/settings"
-            className="block w-full rounded-lg border border-[#e2e8f0] px-4 py-2 text-center text-sm font-semibold text-slate-600 transition hover:border-blue-600 hover:text-blue-700"
+            className="shrink-0 rounded-lg border border-[#e2e8f0] px-3 py-1.5 text-sm font-semibold text-slate-600 transition hover:border-blue-600 hover:text-blue-700"
           >
             Open Settings
           </Link>
@@ -234,7 +216,9 @@ function PriceManagementPageView() {
               products.map((product) => {
                 const draft = draftFor(product);
                 const dirty = drafts[product.product_id] !== undefined;
-                const pending = Number(product.base_price) <= 0 || Number(product.selling_price) <= 0;
+                const base = readPrice(product.base_price);
+                const selling = readPrice(product.selling_price);
+                const pending = base === null || selling === null || base <= 0 || selling <= 0;
                 return (
                   <tr key={product.product_id} className={`border-t border-[#e2e8f0] ${pending ? "bg-amber-50/70" : ""}`}>
                     <td className="px-4 py-3">{product.sku}</td>
@@ -247,25 +231,21 @@ function PriceManagementPageView() {
                           min="0"
                           step="0.01"
                           aria-label={`Base price for ${product.name}`}
-                          value={draft.base}
+                          value={draft.base ?? ""}
                           onChange={(event) => editBase(product, event.target.value)}
                           className="no-spinner w-full rounded-lg border border-[#e2e8f0] bg-white py-1 pl-5 pr-2 text-right tabular-nums text-slate-900"
                         />
                       </div>
                     </td>
                     <td className="px-4 py-3">
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="number"
-                          step="0.01"
-                          aria-label={`Margin percent for ${product.name}`}
-                          placeholder={pending ? "Pending" : "0"}
-                          value={draft.margin}
-                          onChange={(e) => editMargin(product, e.target.value)}
-                          className="no-spinner w-24 rounded-lg border border-[#e2e8f0] bg-white px-2 py-1 text-center tabular-nums text-slate-900"
-                        />
-                        {pending ? <span className="rounded-full bg-amber-100 px-2 py-1 text-[10px] font-semibold uppercase text-amber-800">Pending</span> : null}
-                      </div>
+                      <input
+                        type="number"
+                        step="0.01"
+                        aria-label={`Margin percentage for ${product.name}`}
+                        value={draft.margin ?? ""}
+                        onChange={(event) => editMargin(product, event.target.value)}
+                        className="no-spinner w-24 rounded-lg border border-[#e2e8f0] bg-white px-2 py-1 text-right tabular-nums text-slate-900"
+                      />
                     </td>
                     <td className="px-4 py-3">
                       <div className="relative w-32">
@@ -277,10 +257,9 @@ function PriceManagementPageView() {
                           step="0.01"
                           aria-label={`Selling price for ${product.name}`}
                           placeholder={pending ? "Pending" : "0.00"}
-                          readOnly={pending}
-                          value={draft.selling}
+                          value={draft.selling ?? ""}
                           onChange={(e) => editSelling(product, e.target.value)}
-                          className="no-spinner w-full rounded-lg border border-[#e2e8f0] bg-white py-1 pl-5 pr-2 text-right tabular-nums font-semibold text-slate-900 read-only:bg-slate-50"
+                          className="no-spinner w-full rounded-lg border border-[#e2e8f0] bg-white py-1 pl-5 pr-2 text-right tabular-nums font-semibold text-slate-900"
                         />
                       </div>
                       {pending ? <span className="mt-1 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold uppercase text-amber-800">Pricing required</span> : null}
@@ -305,7 +284,7 @@ function PriceManagementPageView() {
       <ConfirmDialog
         open={Boolean(priceToSave)}
         title="Save price changes?"
-        message={priceToSave ? `Save the updated base price, margin, and selling price for ${priceToSave.name}?` : undefined}
+        message={priceToSave ? `Save the updated base and selling prices for ${priceToSave.name}?` : undefined}
         confirmLabel="Save"
         cancelLabel="Cancel"
         busy={savingPrice}

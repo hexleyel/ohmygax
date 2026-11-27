@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { listProducts, updateProduct } from "@/utils/api-services/productService";
 import { listWarehouseLocations } from "@/utils/api-services/warehouseLocationService";
+import { isGeneratedProductPlaceholder, realBinLocation } from "@/lib/binLocations";
 import AdminOnly from "@/components/AdminOnly";
 import ConfirmDialog from "@/components/ConfirmDialog";
 
@@ -251,7 +252,7 @@ function WarehousePageView() {
   }
 
   const grouped = products.reduce<Record<string, Product[]>>((acc, p) => {
-    const key = p.location || "UNASSIGNED";
+    const key = realBinLocation(p.location) || "UNASSIGNED";
     acc[key] = acc[key] || [];
     acc[key].push(p);
     return acc;
@@ -259,7 +260,7 @@ function WarehousePageView() {
 
   const allEntries: [string, Product[]][] = [
     ...Object.entries(grouped),
-    ...locationOptions.filter((location) => !grouped[location]).map((location) => [location, []] as [string, Product[]]),
+    ...locationOptions.filter((location) => !isGeneratedProductPlaceholder(location) && !grouped[location]).map((location) => [location, []] as [string, Product[]]),
   ];
 
   const filteredEntries = allEntries.filter(
@@ -458,7 +459,7 @@ function WarehousePageView() {
                 <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
                   <tr><th className="px-3 py-3">Item</th><th className="px-3 py-3 text-right">Current Stock</th><th className="px-3 py-3 text-right">Reserve Stock</th><th className="px-3 py-3">Location</th></tr>
                 </thead>
-                <tbody><tr className="border-t border-slate-200"><td className="px-3 py-4 font-medium text-slate-900">{editingProduct.name}</td><td className="px-3 py-4 text-right tabular-nums">{editingProduct.old_stock_qty}</td><td className="px-3 py-4 text-right tabular-nums">{editingProduct.new_stock_qty}</td><td className="px-3 py-4 font-mono text-xs text-slate-700">{editingProduct.location || "UNASSIGNED"}</td></tr></tbody>
+                <tbody><tr className="border-t border-slate-200"><td className="px-3 py-4 font-medium text-slate-900">{editingProduct.name}</td><td className="px-3 py-4 text-right tabular-nums">{editingProduct.old_stock_qty}</td><td className="px-3 py-4 text-right tabular-nums">{editingProduct.new_stock_qty}</td><td className="px-3 py-4 font-mono text-xs text-slate-700">{realBinLocation(editingProduct.location) || "UNASSIGNED"}</td></tr></tbody>
               </table>
             </div>
             <div className="grid gap-4 sm:grid-cols-3">
@@ -492,7 +493,7 @@ function WarehousePageView() {
             <p className="mb-5 mt-1 text-sm text-slate-500">Move reserve stock into current sellable stock</p>
             <dl className="mb-5 grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-4 text-sm">
               <dt className="text-slate-500">Item</dt><dd className="text-right font-semibold">{transferProduct.name}</dd>
-              <dt className="text-slate-500">Bin ID</dt><dd className="text-right font-mono">{transferProduct.location || "UNASSIGNED"}</dd>
+              <dt className="text-slate-500">Bin ID</dt><dd className="text-right font-mono">{realBinLocation(transferProduct.location) || "UNASSIGNED"}</dd>
               <dt className="text-slate-500">Current Stock</dt><dd className="text-right tabular-nums">{transferProduct.old_stock_qty}</dd>
               <dt className="text-slate-500">Reserve Stock</dt><dd className="text-right tabular-nums">{transferProduct.new_stock_qty}</dd>
             </dl>
@@ -521,7 +522,7 @@ function WarehousePageView() {
         message={transferProduct ? (
           <dl className="space-y-2 rounded-lg bg-slate-50 p-3">
             <div className="flex justify-between gap-4"><dt>Item</dt><dd className="text-right font-semibold text-slate-800">{transferProduct.name}</dd></div>
-            <div className="flex justify-between gap-4"><dt>Bin ID</dt><dd className="font-mono text-slate-800">{transferProduct.location || "UNASSIGNED"}</dd></div>
+            <div className="flex justify-between gap-4"><dt>Bin ID</dt><dd className="font-mono text-slate-800">{realBinLocation(transferProduct.location) || "UNASSIGNED"}</dd></div>
             <div className="flex justify-between gap-4"><dt>Transfer quantity</dt><dd className="font-semibold text-slate-800">{transferQuantity}</dd></div>
             <div className="flex justify-between gap-4"><dt>New Current Stock</dt><dd className="font-semibold text-slate-800">{transferProduct.old_stock_qty + Number(transferQuantity)}</dd></div>
             <div className="flex justify-between gap-4"><dt>New Reserve Stock</dt><dd className="font-semibold text-slate-800">{transferProduct.new_stock_qty - Number(transferQuantity)}</dd></div>

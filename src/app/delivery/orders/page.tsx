@@ -16,6 +16,7 @@ import ConfirmDialog from "@/components/ConfirmDialog";
 import { getSettings } from "@/utils/api-services/settingsService";
 import { isValidPhMobile, PH_MOBILE_HINT } from "@/lib/validation";
 import { calculateVatAmount } from "@/lib/calc";
+import { isCylinderProduct as isLpgCylinderProduct } from "@/lib/productCategories";
 
 type Delivery = {
   delivery_id: number;
@@ -31,8 +32,9 @@ type Delivery = {
   status: string;
   address: string;
   total_amount: number;
+  delivery_fee?: number;
   customer: { name: string; phone?: string | null; email?: string | null };
-  items: { product_id: number; product: { name: string; category?: string | null; type?: string | null; is_cylinder?: boolean; selling_price?: number | string }; quantity: number; without_cylinder_qty?: number; cylinder_fee?: number | string }[];
+  items: { product_id: number; product: { name: string; sku?: string | null; category?: string | null; type?: string | null; selling_price?: number | string }; quantity: number; without_cylinder_qty?: number; cylinder_fee?: number | string }[];
 };
 
 type DeliveryLineInput = {
@@ -48,11 +50,10 @@ function emptyDeliveryLine(): DeliveryLineInput {
   return { product_id: 0, product_search: "", product_family: "", variant_search: "", quantity: 0, without_cylinder_qty: 0 };
 }
 
-function deliveryProductFamily(product: any): string | null {
-  if (String(product?.category ?? "").toLowerCase() === "cylinder" || product?.is_cylinder) return "LPG";
-  if (/regulator/i.test(String(product?.name ?? ""))) return "Regulator";
-  if (/hose/i.test(String(product?.name ?? ""))) return "Hose";
-  return null;
+function deliveryProductFamily(product: any): string {
+  if (isLpgCylinderProduct(product)) return "LPG";
+  const category = String(product?.category ?? "").trim();
+  return category ? category.replace(/[-_]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase()) : "Other";
 }
 
 function deliveryProductVariantLabel(product: any) {
@@ -169,8 +170,7 @@ export default function DeliveryOrdersPage() {
   const vatRate = Number.isFinite(configuredVatRate) ? configuredVatRate : 12;
 
   function isCylinderProduct(product: any) {
-    return Boolean(product?.is_cylinder)
-      || String(product?.category ?? "").toLowerCase() === "cylinder";
+    return isLpgCylinderProduct(product);
   }
 
   function bulkDiscountFor(lines: DeliveryLineInput[]) {
@@ -182,8 +182,14 @@ export default function DeliveryOrdersPage() {
     }, 0);
   }
 
-  const productFamilies = (["LPG", "Regulator", "Hose"] as const)
-    .filter((family) => products.some((product) => deliveryProductFamily(product) === family));
+  function deliveryFeeFor(lines: DeliveryLineInput[]) {
+    return lines.reduce((sum, line) => {
+      const product = products.find((entry) => entry.product_id === line.product_id);
+      return sum + (isCylinderProduct(product) ? line.quantity * 15 : 0);
+    }, 0);
+  }
+
+  const productFamilies = Array.from(new Set(products.map(deliveryProductFamily))).sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
 
   function selectCustomer(id: string) {
     setCustomerId(id);
@@ -363,7 +369,8 @@ export default function DeliveryOrdersPage() {
   }, 0);
   const editVatAmount = calculateVatAmount(editItemsSubtotal, vatRate);
   const editBulkDiscount = bulkDiscountFor(editItems);
-  const editTotal = editItemsSubtotal + editCylinderFeeTotal - editBulkDiscount;
+  const editDeliveryFeeTotal = deliveryFeeFor(editItems);
+  const editTotal = editItemsSubtotal + editCylinderFeeTotal + editDeliveryFeeTotal - editBulkDiscount;
 
   const deliveryItemsSubtotal = items.reduce((sum, item) => {
     const product = products.find((p) => p.product_id === item.product_id);
@@ -375,7 +382,8 @@ export default function DeliveryOrdersPage() {
   }, 0);
   const deliveryVatAmount = calculateVatAmount(deliveryItemsSubtotal, vatRate);
   const deliveryBulkDiscount = bulkDiscountFor(items);
-  const deliveryTotal = deliveryItemsSubtotal + deliveryCylinderFeeTotal - deliveryBulkDiscount;
+  const deliveryFeeTotal = deliveryFeeFor(items);
+  const deliveryTotal = deliveryItemsSubtotal + deliveryCylinderFeeTotal + deliveryFeeTotal - deliveryBulkDiscount;
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -512,7 +520,11 @@ export default function DeliveryOrdersPage() {
   const completionLines = (completionTarget?.items || []).map((item) => ({ product_id: item.product_id, quantity: item.quantity, product_search: "", product_family: "", variant_search: "", without_cylinder_qty: 0 }));
   const completionBulkDiscount = bulkDiscountFor(completionLines);
   const completionCylinderFee = Math.max(0, completionCylinderCount - completionReturnedCount) * cylinderFee;
-  const completionTotalDue = completionSubtotal + completionCylinderFee - completionBulkDiscount;
+  const completionDeliveryFee = completionLines.reduce((sum, line) => {
+    const product = products.find((entry) => entry.product_id === line.product_id);
+    return sum + (isCylinderProduct(product) ? line.quantity * 15 : 0);
+  }, 0);
+  const completionTotalDue = completionSubtotal + completionCylinderFee + completionDeliveryFee - completionBulkDiscount;
   const completionPayment = Number(amountReceived) || 0;
   const completionChange = Math.max(0, completionPayment - completionTotalDue);
   const completionShort = Math.max(0, completionTotalDue - completionPayment);
@@ -715,6 +727,7 @@ export default function DeliveryOrdersPage() {
             </label>
           </div>
           <div className="mb-2 flex justify-end gap-8 text-sm text-slate-500"><span>Items subtotal</span><span className="w-28 text-right tabular-nums">{formatPeso(deliveryItemsSubtotal)}</span></div>
+          {deliveryFeeTotal > 0 ? <div className="mb-2 flex justify-end gap-8 text-sm text-slate-500"><span>Delivery fee (₱15.00 per LPG unit)</span><span className="w-28 text-right tabular-nums">{formatPeso(deliveryFeeTotal)}</span></div> : null}
           {deliveryBulkDiscount > 0 ? <div className="mb-2 flex justify-end gap-8 text-sm text-emerald-700"><span>Bulk Discount</span><span className="w-28 text-right tabular-nums">-{formatPeso(deliveryBulkDiscount)}</span></div> : null}
           <div className="mb-2 flex justify-end gap-8 text-sm text-slate-500"><span>VAT Breakdown ({vatRate}%)</span><span className="w-28 text-right tabular-nums">{formatPeso(deliveryVatAmount)}</span></div>
           {deliveryCylinderFeeTotal > 0 ? <div className="mb-2 flex justify-end gap-8 text-sm text-slate-500"><span>Cylinder exchange/deposit fee</span><span className="w-28 text-right tabular-nums">{formatPeso(deliveryCylinderFeeTotal)}</span></div> : null}
@@ -844,6 +857,7 @@ export default function DeliveryOrdersPage() {
             </label>
 
             <div className="mb-2 flex justify-end gap-8 text-sm text-slate-500"><span>Items subtotal</span><span className="w-28 text-right tabular-nums">{formatPeso(editItemsSubtotal)}</span></div>
+            {editDeliveryFeeTotal > 0 ? <div className="mb-2 flex justify-end gap-8 text-sm text-slate-500"><span>Delivery fee (₱15.00 per LPG unit)</span><span className="w-28 text-right tabular-nums">{formatPeso(editDeliveryFeeTotal)}</span></div> : null}
             {editBulkDiscount > 0 ? <div className="mb-2 flex justify-end gap-8 text-sm text-emerald-700"><span>Bulk Discount</span><span className="w-28 text-right tabular-nums">-{formatPeso(editBulkDiscount)}</span></div> : null}
             <div className="mb-2 flex justify-end gap-8 text-sm text-slate-500"><span>VAT Breakdown ({vatRate}%)</span><span className="w-28 text-right tabular-nums">{formatPeso(editVatAmount)}</span></div>
             {editCylinderFeeTotal > 0 ? <div className="mb-2 flex justify-end gap-8 text-sm text-slate-500"><span>Cylinder exchange/deposit fee</span><span className="w-28 text-right tabular-nums">{formatPeso(editCylinderFeeTotal)}</span></div> : null}
@@ -916,6 +930,7 @@ export default function DeliveryOrdersPage() {
               <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Financial Summary</h3>
               <dl className="mt-3 space-y-2 text-sm">
                 <ReviewAmount label="Subtotal" value={deliveryItemsSubtotal} />
+                {deliveryFeeTotal > 0 ? <ReviewAmount label="Delivery Fee (₱15.00 per LPG unit)" value={deliveryFeeTotal} /> : null}
                 {deliveryBulkDiscount > 0 ? <ReviewAmount label="Bulk Discount" value={-deliveryBulkDiscount} /> : null}
                 <ReviewAmount label={`VAT Breakdown (${vatRate}%)`} value={deliveryVatAmount} />
                 {deliveryCylinderFeeTotal > 0 ? <ReviewAmount label="Cylinder Exchange/Deposit Fee" value={deliveryCylinderFeeTotal} /> : null}
@@ -1168,6 +1183,12 @@ export default function DeliveryOrdersPage() {
                           <td className="px-4 pt-2 text-right tabular-nums">{formatPeso(viewingDelivery.items.reduce((sum, item) => sum + Number(item.cylinder_fee || 0), 0))}</td>
                         </tr>
                       ) : null}
+                      {Number(viewingDelivery.delivery_fee || 0) > 0 ? (
+                        <tr className="text-sm text-slate-600">
+                          <td colSpan={4} className="px-4 pt-2 text-right">Delivery fee (₱15.00 per LPG unit)</td>
+                          <td className="px-4 pt-2 text-right tabular-nums">{formatPeso(Number(viewingDelivery.delivery_fee || 0))}</td>
+                        </tr>
+                      ) : null}
                       <tr className="text-base font-semibold text-slate-900">
                         <td colSpan={4} className="px-4 pb-3 pt-3 text-right">Total Amount Due</td>
                         <td className="px-4 pb-3 pt-3 text-right tabular-nums">{formatPeso(viewingDelivery.total_amount)}</td>
@@ -1229,6 +1250,7 @@ export default function DeliveryOrdersPage() {
                   })}
                 </div>
                 <div className="mt-2 flex justify-between text-sm text-slate-600"><span>Cylinder Fee</span><span className="tabular-nums">{formatPeso(completionCylinderFee)}</span></div>
+                {completionDeliveryFee > 0 ? <div className="mt-2 flex justify-between text-sm text-slate-600"><span>Delivery Fee (₱15.00 per LPG unit)</span><span className="tabular-nums">{formatPeso(completionDeliveryFee)}</span></div> : null}
               </section>
               <div className="grid gap-4 sm:grid-cols-2">
                 <label className="block text-sm font-medium text-slate-700">Amount Received <span className="text-red-600">*</span>
@@ -1423,7 +1445,7 @@ function DeliveryLineEntryTable({
                     aria-autocomplete="list"
                     aria-expanded={activeProductLine === index}
                     autoComplete="off"
-                    placeholder="Select LPG, Regulator, Hose"
+                    placeholder="Search product category"
                     value={line.product_search}
                     onChange={(event) => onProductSearch(index, event.target.value)}
                     onFocus={() => onProductFocus(index)}
@@ -1511,7 +1533,7 @@ function DeliveryLineEntryTable({
               <button key={option} type="button" role="option" aria-selected={line.product_family === option} onMouseDown={(event) => event.preventDefault()} onClick={() => onProductFamilySelect(activeDropdown.index, option)} className="block w-full px-3 py-2 text-left text-sm text-slate-700 hover:bg-blue-50 hover:text-blue-700">{option}</button>
             ) : (
               <button key={option.product_id} type="button" role="option" aria-selected={line.product_id === option.product_id} onMouseDown={(event) => event.preventDefault()} onClick={() => onVariantSelect(activeDropdown.index, option.product_id)} className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm text-slate-700 hover:bg-blue-50 hover:text-blue-700"><span>{deliveryProductVariantLabel(option)}</span><span className="shrink-0 text-xs text-slate-500">{option.sku}</span></button>
-            )) : <p className="px-3 py-2 text-sm text-slate-500">{activeDropdown.type === "product" ? "No matching product groups." : "No matching sizes or units."}</p>}
+            )) : <p className="px-3 py-2 text-sm text-slate-500">{activeDropdown.type === "product" ? "No matching product categories." : "No matching products."}</p>}
           </div>,
           document.body,
         );
