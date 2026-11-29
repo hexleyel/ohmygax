@@ -157,7 +157,10 @@ export default function CashManagementPage() {
     setError("");
     setClosing(true);
     try {
-      await closeCashSession(denominationTotal(countedDenominations));
+      await closeCashSession(
+        denominationTotal(countedDenominations),
+        Object.fromEntries(CASH_DENOMINATIONS.map((denomination) => [denomination.toString(), Number(countedDenominations[denomination]) || 0])),
+      );
       setCountedDenominations(emptyDenominations());
       setConfirmClose(false);
       load();

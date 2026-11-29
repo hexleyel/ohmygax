@@ -9,7 +9,7 @@ type RouteParams = { params: Promise<{ id: string }> };
 
 export async function PATCH(req: NextRequest, { params }: RouteParams) {
   try {
-    const session = requireAuth(req, "admin");
+    const session = requireAuth(req);
     const poId = Number((await params).id);
     if (!Number.isInteger(poId) || poId < 1) return NextResponse.json({ error: "Invalid purchase order." }, { status: 400 });
     const order = await db.purchaseOrder.findUnique({ where: { po_id: poId }, include: { items: true } });

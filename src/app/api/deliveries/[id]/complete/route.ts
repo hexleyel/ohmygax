@@ -79,8 +79,10 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         ? Number(item.product.selling_price) * item.quantity * settings.bulkDiscountRate / 100
         : 0), 0).toFixed(2));
     const cylinderFee = Number(((maxReturnedCylinders - emptyCylindersReturned) * cylinderFeeRate).toFixed(2));
-    const deliveryFee = Number(cylinderItems.reduce((sum, item) => sum + item.quantity * 15, 0).toFixed(2));
-    const total = Number((subtotal + cylinderFee + deliveryFee - bulkDiscount).toFixed(2));
+    const deliveryFeeRate = Number.isFinite(settings.deliveryFeePerUnit) ? settings.deliveryFeePerUnit : 15;
+    const deliveryFee = Number(cylinderItems.reduce((sum, item) => sum + item.quantity * deliveryFeeRate, 0).toFixed(2));
+    const vat = calculateVatAmount(subtotal, settings.vatRate);
+    const total = Number((subtotal + vat + cylinderFee + deliveryFee - bulkDiscount).toFixed(2));
     if (amountReceived < total) {
       return NextResponse.json({ error: "Amount received is less than the total amount due." }, { status: 400 });
     }
@@ -136,8 +138,9 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
             ref_id: delivery_id,
           },
         });
+        let returnedQty = 0;
         if (isCylinder && cylindersLeftToReturn > 0) {
-          const returnedQty = Math.min(item.quantity, cylindersLeftToReturn);
+          returnedQty = Math.min(item.quantity, cylindersLeftToReturn);
           await tx.product.update({
             where: { product_id: item.product_id },
             data: { empty_qty: { increment: returnedQty } },
@@ -154,6 +157,13 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
           });
           cylindersLeftToReturn -= returnedQty;
         }
+        await tx.deliveryItem.update({
+          where: { id: item.id },
+          data: {
+            returned_cylinder_qty: returnedQty,
+            cylinder_fee: Number(((isCylinder ? item.quantity - returnedQty : 0) * cylinderFeeRate).toFixed(2)),
+          },
+        });
       }
 
       const result = await tx.delivery.findUniqueOrThrow({
@@ -161,7 +171,6 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         include: { customer: true, items: { include: { product: true } } },
       });
 
-      const vat = calculateVatAmount(subtotal, settings.vatRate);
       const transactionData: Prisma.TransactionUncheckedCreateInput = {
         user_id: session.user_id,
         subtotal,

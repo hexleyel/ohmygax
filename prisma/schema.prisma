@@ -84,6 +84,8 @@ model User {
   must_change_password Boolean  @default(false)
   two_factor_secret    String?  @db.VarChar(255)
   two_factor_enabled   Boolean  @default(false)
+  security_question    String?  @db.VarChar(255)
+  security_answer_hash String?  @db.VarChar(255)
   created_at           DateTime @default(now())
 
   transactions Transaction[]
@@ -91,6 +93,7 @@ model User {
   auditLogs    AuditLog[]
   zReports     ZReport[]
   purchaseOrders PurchaseOrder[]
+  priceHistory PriceHistory[]
 
   @@map("users")
 }
@@ -137,6 +140,7 @@ model Product {
   transactionDetails TransactionDetail[]
   inventoryLogs      InventoryLog[]
   deliveryItems      DeliveryItem[]
+  priceHistory       PriceHistory[]
 
   @@index([location, status])
   @@map("products")
@@ -271,6 +275,7 @@ model CashSession {
   opened_at           DateTime  @default(now())
   closed_at           DateTime?
   actual_cash_counted Decimal?  @db.Decimal(12, 2)
+  cash_denominations  Json?
   status              String    @default("open") @db.VarChar(20)
   deliveries          Delivery[]
 
@@ -348,6 +353,25 @@ model AuditLog {
   @@map("audit_logs")
 }
 
+model PriceHistory {
+  history_id              Int      @id @default(autoincrement())
+  product_id              Int
+  changed_by_id            Int
+  previous_base_price      Decimal  @db.Decimal(12, 2)
+  new_base_price           Decimal  @db.Decimal(12, 2)
+  previous_margin_pct      Decimal  @db.Decimal(5, 2)
+  new_margin_pct           Decimal  @db.Decimal(5, 2)
+  previous_selling_price   Decimal  @db.Decimal(12, 2)
+  new_selling_price        Decimal  @db.Decimal(12, 2)
+  changed_at               DateTime @default(now())
+  product                  Product  @relation(fields: [product_id], references: [product_id], onDelete: Cascade)
+  changedBy                User     @relation(fields: [changed_by_id], references: [user_id])
+
+  @@index([product_id, changed_at])
+  @@index([changed_at])
+  @@map("price_history")
+}
+
 model Settings {
   key   String @id @db.VarChar(100)
   value String @db.Text
@@ -366,6 +390,7 @@ model ZReport {
   total_vat         Decimal  @default(0) @db.Decimal(12, 2)
   cash_sales        Decimal  @default(0) @db.Decimal(12, 2)
   gcash_sales       Decimal  @default(0) @db.Decimal(12, 2)
+  cash_denominations Json?
 
   @@map("z_reports")
 }

@@ -64,6 +64,7 @@ export async function buildInterimSalesSummary() {
     // Opening float plus cash taken in — what should physically be in the drawer.
     expectedCashOnHand: beginningBalance + cashSales,
     actualCashCounted,
+    cashDenominations: latestSession?.cash_denominations ?? null,
     shiftStatus: latestSession?.status ?? null,
     canGenerateZ: shiftClosed && countedCash && closedAfterLastZ,
   };

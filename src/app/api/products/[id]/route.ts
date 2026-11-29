@@ -93,7 +93,7 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
         if (occupied) throw new DuplicateBinLocationError(location, occupied.name);
       }
 
-      return tx.product.update({
+      const next = await tx.product.update({
         where: { product_id },
         data: {
           name: body.name ?? existing.name,
@@ -108,6 +108,25 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
           status,
         },
       });
+      if (
+        Number(existing.base_price) !== Number(next.base_price) ||
+        Number(existing.margin_pct) !== Number(next.margin_pct) ||
+        Number(existing.selling_price) !== Number(next.selling_price)
+      ) {
+        await tx.priceHistory.create({
+          data: {
+            product_id,
+            changed_by_id: session.user_id,
+            previous_base_price: existing.base_price,
+            new_base_price: next.base_price,
+            previous_margin_pct: existing.margin_pct,
+            new_margin_pct: next.margin_pct,
+            previous_selling_price: existing.selling_price,
+            new_selling_price: next.selling_price,
+          },
+        });
+      }
+      return next;
     }, { isolationLevel: "Serializable" });
 
     // Price moves are logged distinctly from ordinary edits, with the before

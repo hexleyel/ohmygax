@@ -25,12 +25,11 @@ type Customer = {
 
 const emptyForm = { name: "", phone: "", address: "", address_secondary: "", email: "", notes: "" };
 const CUSTOMER_NAME_PATTERN = /^[\p{L}\s.-]+$/u;
-const CUSTOMER_PHONE_PATTERN = /^\+?\d{10,11}$/;
+const CUSTOMER_PHONE_PATTERN = /^\d{7,11}$/;
 const CUSTOMER_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function sanitizePhone(value: string) {
-  const digits = value.replace(/\D/g, "");
-  return `${value.trimStart().startsWith("+") ? "+" : ""}${digits.slice(0, 11)}`;
+  return value.replace(/\D/g, "").slice(0, 11);
 }
 
 const TYPE_STYLES: Record<string, string> = {
@@ -58,6 +57,9 @@ export default function CustomersPage() {
     setLoading(true);
     try {
       setCustomers(await listCustomers());
+      setError("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load customers");
     } finally {
       setLoading(false);
     }
@@ -100,9 +102,9 @@ export default function CustomersPage() {
         ? "Use letters, spaces, hyphens, and periods only."
         : "",
     phone: !phoneValue
-      ? "Phone is required."
+      ? "Contact number is required."
       : !CUSTOMER_PHONE_PATTERN.test(phoneValue)
-        ? "Enter 10 or 11 digits, with an optional + prefix."
+        ? "Enter 7 to 11 digits."
         : "",
     address: !addressValue ? "Primary address is required." : "",
     email: emailValue && !CUSTOMER_EMAIL_PATTERN.test(emailValue)
@@ -219,18 +221,19 @@ export default function CustomersPage() {
               {touched.name && fieldErrors.name ? <span id="customer-name-error" className="mt-1 block text-xs text-red-600">{fieldErrors.name}</span> : null}
             </label>
             <label htmlFor="customer-phone" className="block text-sm font-medium text-gray-700">
-              <span className="mb-1 block">Phone <span className="text-red-500">*</span></span>
+              <span className="mb-1 block">Contact Number <span className="text-red-500">*</span></span>
               <input
                 id="customer-phone"
-                type="tel"
-                inputMode="tel"
+                type="text"
+                inputMode="numeric"
                 autoComplete="tel"
                 required
-                maxLength={12}
+                maxLength={11}
+                pattern="\d{7,11}"
                 aria-invalid={Boolean(touched.phone && fieldErrors.phone)}
                 aria-describedby={touched.phone && fieldErrors.phone ? "customer-phone-error" : undefined}
                 className={`w-full rounded-lg border bg-[#f1f5f9] px-3 py-2 ${touched.phone && fieldErrors.phone ? "border-red-400" : "border-[#e2e8f0]"}`}
-                placeholder="e.g. 09123456789"
+                placeholder="7 to 11 digits"
                 value={form.phone}
                 onChange={(e) => setForm({ ...form, phone: sanitizePhone(e.target.value) })}
                 onBlur={() => setTouched((current) => ({ ...current, phone: true }))}
@@ -310,7 +313,7 @@ export default function CustomersPage() {
           <thead className="bg-[#f1f5f9] text-slate-500">
             <tr>
               <th className="px-4 py-3">Customer</th>
-              <th className="px-4 py-3">Phone</th>
+              <th className="px-4 py-3">Contact Number</th>
               <th className="px-4 py-3">Address</th>
               <th className="px-4 py-3">Type</th>
               <th className="px-4 py-3">Deliveries</th>

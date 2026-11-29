@@ -21,6 +21,7 @@ type Summary = {
   beginningBalance: number;
   expectedCashOnHand: number;
   actualCashCounted: number | null;
+  cashDenominations: Record<string, number> | null;
   shiftStatus: string | null;
   canGenerateZ: boolean;
   generatedAt?: string;
@@ -200,6 +201,7 @@ function SummaryTable({ summary }: { summary: Summary | null }) {
       <Row label="Total Combined Sales" value={`₱${summary.totalSales.toFixed(2)}`} bold />
       <Row label="Cash Sales" value={`₱${summary.cashSales.toFixed(2)}`} />
       <Row label="GCash Sales" value={`₱${summary.gcashSales.toFixed(2)}`} />
+      {summary.cashDenominations ? <Row label="Cash Denominations" value={Object.entries(summary.cashDenominations).filter(([, quantity]) => Number(quantity) > 0).map(([denomination, quantity]) => `${denomination} - ${quantity}`).join(", ") || "No cash denominations recorded"} /> : null}
       <Row label="Total VAT" value={`₱${summary.totalVat.toFixed(2)}`} />
       <Row label="Gross Sales" value={`₱${summary.grossSales.toFixed(2)}`} />
       <Row label="Net Sales (excl. VAT)" value={`₱${summary.netSales.toFixed(2)}`} />

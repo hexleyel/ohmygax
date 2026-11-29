@@ -46,6 +46,9 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
     if (paymentMethod === "gcash" && !gcashReference) {
       return NextResponse.json({ error: "Enter the GCash reference number from the customer's confirmation." }, { status: 400 });
     }
+    if (paymentMethod === "gcash" && (!/^\d+$/.test(gcashReference || "") || !/^\d+$/.test(rawMobile))) {
+      return NextResponse.json({ error: "GCash mobile and reference numbers must contain digits only." }, { status: 400 });
+    }
     if (paymentMethod === "gcash" && !gcashMobile) {
       return NextResponse.json({ error: rawMobile ? `That is not a valid Philippine mobile number. ${PH_MOBILE_HINT}` : "Enter the mobile number the GCash payment came from." }, { status: 400 });
     }
@@ -88,9 +91,10 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
         : 0);
     }, 0).toFixed(2));
     const cylinderFees = Number(lineData.reduce((sum, item) => sum + item.cylinder_fee, 0).toFixed(2));
-    const deliveryFees = Number(lineData.reduce((sum, item) => sum + (isCylinderProduct(productMap.get(item.product_id), cylinderCodes) ? item.quantity * 15 : 0), 0).toFixed(2));
+    const deliveryFeeRate = Number.isFinite(settings.deliveryFeePerUnit) ? settings.deliveryFeePerUnit : 15;
+    const deliveryFees = Number(lineData.reduce((sum, item) => sum + (isCylinderProduct(productMap.get(item.product_id), cylinderCodes) ? item.quantity * deliveryFeeRate : 0), 0).toFixed(2));
     const vatAmount = calculateVatAmount(subtotal, settings.vatRate);
-    const total_amount = Number((subtotal + cylinderFees + deliveryFees - bulkDiscount).toFixed(2));
+    const total_amount = Number((subtotal + vatAmount + cylinderFees + deliveryFees - bulkDiscount).toFixed(2));
     const updated = await db.$transaction(async (tx) => {
       await tx.delivery.update({
         where: { delivery_id: deliveryId },

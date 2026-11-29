@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import { getSalesReport } from "@/utils/api-services/reportService";
 import { listPurchaseOrders } from "@/utils/api-services/purchaseOrderService";
 import { listDeliveries } from "@/utils/api-services/deliveryService";
-import { listProducts } from "@/utils/api-services/productService";
 import AdminOnly from "@/components/AdminOnly";
 import Pagination, { clampPage, pageSlice } from "@/components/Pagination";
 
@@ -13,7 +12,7 @@ const TABS = [
   "Annual",
   "Transactions",
   "Delivery",
-  "Stock",
+  "Stock History",
   "Purchase Orders",
   "Receiving",
 ] as const;
@@ -32,14 +31,15 @@ function ReportsPageView() {
   const [loadError, setLoadError] = useState("");
   const [orders, setOrders] = useState<any[]>([]);
   const [deliveries, setDeliveries] = useState<any[]>([]);
-  const [products, setProducts] = useState<any[]>([]);
+  const [stockHistory, setStockHistory] = useState<any[]>([]);
+  const [stockHistoryLoading, setStockHistoryLoading] = useState(false);
   const [query, setQuery] = useState("");
   const [tablePage, setTablePage] = useState(1);
 
   async function load(fromDate = from, toDate = to) {
     setLoadError("");
     try {
-      const [salesData, orderData, deliveryData, productData] = await Promise.all([
+      const [salesData, orderData, deliveryData] = await Promise.all([
         getSalesReport({
           ...(fromDate ? { from: fromDate } : {}),
           ...(toDate ? { to: toDate } : {}),
@@ -49,12 +49,10 @@ function ReportsPageView() {
         // Purchase Orders screen uses.
         listPurchaseOrders({ all: "1" }),
         listDeliveries(),
-        listProducts({ all: "1" }),
       ]);
       setSales(salesData);
       setOrders(orderData);
       setDeliveries(deliveryData);
-      setProducts(productData);
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : "Unable to load report data.");
     }
@@ -70,6 +68,27 @@ function ReportsPageView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    if (tab !== "Stock History") return;
+    const params = new URLSearchParams();
+    if (from) params.set("from", from);
+    if (to) params.set("to", to);
+    params.set("tzOffset", String(new Date().getTimezoneOffset()));
+    if (query.trim()) params.set("search", query.trim());
+    let active = true;
+    setLoadError("");
+    setStockHistoryLoading(true);
+    fetch(`/api/reports/stock-history?${params}`, { cache: "no-store" })
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Unable to load stock history.");
+        return data;
+      })
+      .then((data) => { if (active) setStockHistory(Array.isArray(data) ? data : []); })
+      .catch((error) => { if (active) setLoadError(error instanceof Error ? error.message : "Unable to load stock history."); })
+      .finally(() => { if (active) setStockHistoryLoading(false); });
+    return () => { active = false; };
+  }, [tab, from, to, query]);
   function selectTab(nextTab: (typeof TABS)[number]) {
     setTab(nextTab);
     setTablePage(1);
@@ -89,25 +108,95 @@ function ReportsPageView() {
     );
   }
 
-  function exportCsv() {
-    if (!sales) return;
-    const rows = [
-      ["Transaction ID", "Date", "Payment", "Total"],
-      ...sales.transactions.map((t: any) => [
-        t.transaction_id,
-        new Date(t.transaction_date).toISOString(),
-        t.payment_method,
-        t.total_amount,
-      ]),
+  function exportPdf() {
+    const generatedAt = new Date().toLocaleString();
+    const reportRows = tab === "Sales" || tab === "Annual" || tab === "Transactions"
+      ? filteredTransactions.map((transaction: any) => [
+          `Transaction ${transaction.transaction_id}`,
+          new Date(transaction.transaction_date).toLocaleString(),
+          transaction.reference_no || "",
+          transaction.payment_method || "",
+          `Total: ${Number(transaction.total_amount || 0).toFixed(2)}`,
+        ].join(" | "))
+      : tab === "Delivery"
+        ? filteredDeliveries.map((delivery: any) => [
+            delivery.reference_no || `Delivery ${delivery.delivery_id}`,
+            delivery.customer?.name || "",
+            delivery.status || "",
+            delivery.eta ? new Date(delivery.eta).toLocaleDateString() : "",
+            `Total: ${Number(delivery.total_amount || 0).toFixed(2)}`,
+          ].join(" | "))
+        : tab === "Stock History"
+          ? filteredStockHistory.map((movement: any) => [
+              new Date(movement.date).toLocaleString(),
+              movement.sku || "",
+              movement.product || "",
+              movement.movement_action || movement.movement_type || "",
+              `Change: ${movement.quantity_change}`,
+              `Resulting stock: ${movement.resulting_stock}`,
+              `Value: ${Number(movement.value || 0).toFixed(2)}`,
+            ].join(" | "))
+          : filteredOrders.map((order: any) => [
+              order.reference_no || `PO ${order.po_id}`,
+              order.supplier?.name || "",
+              order.status || "",
+              order.order_date ? new Date(order.order_date).toLocaleDateString() : "",
+              `Total: ${Number(order.total_amount || 0).toFixed(2)}`,
+            ].join(" | "));
+
+    const period = tab === "Annual"
+      ? `Calendar year: ${selectedYear}`
+      : from || to
+        ? `Date range: ${from || "Beginning"} to ${to || "Today"}`
+        : "Date range: All available dates";
+    const rawLines = [
+      `OHMYGAS - ${tab} Report`,
+      period,
+      `Generated: ${generatedAt}`,
+      `Records: ${reportRows.length}`,
+      "",
+      ...reportRows,
     ];
-    const csv = rows.map((r) => r.join(",")).join("\n");
-    const blob = new Blob([csv], { type: "text/csv" });
+    const pdfLines = rawLines.flatMap((line) => {
+      const ascii = line.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^\x20-\x7E]/g, " ");
+      const wrapped: string[] = ascii.match(/.{1,100}(?:\s|$)|.{1,100}/g) || [""];
+      return wrapped.map((part: string) => part.trim());
+    });
+    const pages = Array.from({ length: Math.max(1, Math.ceil(pdfLines.length / 50)) }, (_, index) => pdfLines.slice(index * 50, (index + 1) * 50));
+    const objects: string[] = [];
+    const pageObjectIds = pages.map((_, index) => 4 + index * 2);
+    objects[1] = "<< /Type /Catalog /Pages 2 0 R >>";
+    objects[2] = `<< /Type /Pages /Kids [${pageObjectIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pages.length} >>`;
+    objects[3] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+    pages.forEach((lines, index) => {
+      const pageId = pageObjectIds[index];
+      const contentId = pageId + 1;
+      const textCommands = lines.map((line) => `(${line.replace(/([\\()])/g, "\\$1")}) Tj T*`).join("\n");
+      const stream = `BT\n/F1 10 Tf\n50 790 Td\n14 TL\n${textCommands}\nET`;
+      objects[pageId] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 842] /Resources << /Font << /F1 3 0 R >> >> /Contents ${contentId} 0 R >>`;
+      objects[contentId] = `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`;
+    });
+
+    let pdf = "%PDF-1.4\n";
+    const offsets = [0];
+    for (let id = 1; id < objects.length; id += 1) {
+      offsets[id] = pdf.length;
+      pdf += `${id} 0 obj\n${objects[id]}\nendobj\n`;
+    }
+    const xrefOffset = pdf.length;
+    pdf += `xref\n0 ${objects.length}\n0000000000 65535 f \n`;
+    for (let id = 1; id < objects.length; id += 1) {
+      pdf += `${String(offsets[id]).padStart(10, "0")} 00000 n \n`;
+    }
+    pdf += `trailer\n<< /Size ${objects.length} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
+
+    const blob = new Blob([pdf], { type: "application/pdf" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "sales-report.csv";
+    a.download = `${tab.toLowerCase().replace(/\s+/g, "-")}-report.pdf`;
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   const filteredTransactions = (sales?.transactions ?? []).filter((transaction: any) =>
@@ -116,17 +205,17 @@ function ReportsPageView() {
   const filteredDeliveries = deliveries.filter((delivery) =>
     matches(delivery.delivery_id, delivery.reference_no, delivery.sales_order_no, delivery.customer?.name, delivery.status),
   );
-  const filteredProducts = products.filter((product) => matches(product.sku, product.name));
+  const filteredStockHistory = stockHistory;
   const filteredOrders = orders
     .filter((order) => (tab === "Receiving" ? order.status === "received" : true))
     .filter((order) => matches(order.po_id, order.supplier?.name, order.status));
   const transactionPage = clampPage(tablePage, filteredTransactions.length);
   const deliveryPage = clampPage(tablePage, filteredDeliveries.length);
-  const stockPage = clampPage(tablePage, filteredProducts.length);
+  const stockHistoryPage = clampPage(tablePage, filteredStockHistory.length);
   const ordersPage = clampPage(tablePage, filteredOrders.length);
   const pagedTransactions = pageSlice(filteredTransactions, transactionPage);
   const pagedDeliveries = pageSlice(filteredDeliveries, deliveryPage);
-  const pagedProducts = pageSlice(filteredProducts, stockPage);
+  const pagedStockHistory = pageSlice(filteredStockHistory, stockHistoryPage);
   const pagedOrders = pageSlice(filteredOrders, ordersPage);
 
   return (
@@ -188,10 +277,10 @@ function ReportsPageView() {
           ) : null}
           <button
             type="button"
-            onClick={exportCsv}
+            onClick={exportPdf}
             className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white transition hover:bg-blue-700"
           >
-            Export
+            Export PDF
           </button>
         </div>
       </div>
@@ -308,32 +397,30 @@ function ReportsPageView() {
         </div>
       ) : null}
 
-      {tab === "Stock" ? (
+      {tab === "Stock History" ? (
         <div className="overflow-x-auto rounded-2xl border border-[#e2e8f0] bg-[#ffffff]">
           <table className="min-w-full text-left text-sm">
-            <thead className="bg-[#f1f5f9] text-slate-500">
-              <tr>
-                <th className="px-4 py-3">Product</th>
-                <th className="px-4 py-3">Stock</th>
-                <th className="px-4 py-3">Min</th>
-                <th className="px-4 py-3">Value</th>
-              </tr>
-            </thead>
+            <thead className="bg-[#f1f5f9] text-slate-500"><tr>
+              <th className="px-4 py-3">Date / Time</th><th className="px-4 py-3">Product</th>
+              <th className="px-4 py-3">Movement / Action</th><th className="px-4 py-3">Quantity Change</th>
+              <th className="px-4 py-3">Resulting Stock</th><th className="px-4 py-3">Min</th><th className="px-4 py-3">Value</th>
+            </tr></thead>
             <tbody>
-              {pagedProducts.map((p) => (
-                <tr key={p.product_id} className="border-t border-[#e2e8f0]">
-                  <td className="px-4 py-3">{p.name}</td>
-                  <td className="px-4 py-3">{p.stock_qty}</td>
-                  <td className="px-4 py-3">{p.min_stock}</td>
-                  <td className="px-4 py-3">₱{(p.stock_qty * p.selling_price).toFixed(2)}</td>
-                </tr>
-              ))}
+              {stockHistoryLoading ? <tr><td colSpan={7} className="px-4 py-6 text-center text-slate-500">Loading stock history...</td></tr> : null}
+              {!stockHistoryLoading && pagedStockHistory.length === 0 ? <tr><td colSpan={7} className="px-4 py-6 text-center text-slate-500">No stock movements found for the selected filters.</td></tr> : null}
+              {pagedStockHistory.map((movement: any) => <tr key={movement.log_id} className="border-t border-[#e2e8f0]">
+                <td className="px-4 py-3 whitespace-nowrap">{new Date(movement.date).toLocaleString()}</td>
+                <td className="px-4 py-3">{movement.sku} - {movement.product}</td>
+                <td className="px-4 py-3"><span>{movement.movement_action || String(movement.movement_type).replaceAll("_", " ")}</span>{movement.reason ? <span className="block text-xs text-slate-400">{movement.reason}</span> : null}</td>
+                <td className={`px-4 py-3 tabular-nums ${movement.quantity_change > 0 ? "text-emerald-700" : movement.quantity_change < 0 ? "text-red-600" : "text-slate-600"}`}>{movement.quantity_change > 0 ? "+" : ""}{movement.quantity_change}</td>
+                <td className="px-4 py-3 tabular-nums">{movement.resulting_stock}</td><td className="px-4 py-3 tabular-nums">{movement.min_stock}</td>
+                <td className="px-4 py-3 tabular-nums">PHP {Number(movement.value || 0).toFixed(2)}</td>
+              </tr>)}
             </tbody>
           </table>
-          <Pagination page={stockPage} total={filteredProducts.length} onChange={setTablePage} label="products" />
+          <Pagination page={stockHistoryPage} total={filteredStockHistory.length} onChange={setTablePage} label="stock movements" />
         </div>
       ) : null}
-
       {(tab === "Purchase Orders" || tab === "Receiving") ? (
         <div className="overflow-x-auto rounded-2xl border border-[#e2e8f0] bg-[#ffffff]">
           <table className="min-w-full text-left text-sm">

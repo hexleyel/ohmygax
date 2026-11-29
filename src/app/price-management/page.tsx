@@ -24,6 +24,19 @@ function readPrice(value: unknown): number | null {
   return Number.isFinite(amount) ? amount : null;
 }
 
+function formatPrice(value: unknown) {
+  return new Intl.NumberFormat("en-PH", {
+    style: "currency",
+    currency: "PHP",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(Number(value || 0));
+}
+
+function priceChanged(previous: unknown, next: unknown) {
+  return Number(previous) !== Number(next);
+}
+
 function PriceManagementPageView() {
   const [products, setProducts] = useState<Product[]>([]);
   const [drafts, setDrafts] = useState<Record<number, Draft>>({});
@@ -32,6 +45,12 @@ function PriceManagementPageView() {
   const [loading, setLoading] = useState(true);
   const [priceToSave, setPriceToSave] = useState<Product | null>(null);
   const [savingPrice, setSavingPrice] = useState(false);
+  const [activeTab, setActiveTab] = useState<"Pricing" | "Price History">("Pricing");
+  const [priceHistory, setPriceHistory] = useState<any[]>([]);
+  const [historyFrom, setHistoryFrom] = useState("");
+  const [historyTo, setHistoryTo] = useState("");
+  const [historySearch, setHistorySearch] = useState("");
+  const [historyLoading, setHistoryLoading] = useState(false);
 
   async function load() {
     setLoading(true);
@@ -56,6 +75,30 @@ function PriceManagementPageView() {
   useEffect(() => {
     load();
   }, []);
+
+  useEffect(() => {
+    if (activeTab !== "Price History") return;
+    const params = new URLSearchParams();
+    if (historyFrom) params.set("from", historyFrom);
+    if (historyTo) params.set("to", historyTo);
+    if (historySearch.trim()) params.set("search", historySearch.trim());
+    params.set("tzOffset", String(new Date().getTimezoneOffset()));
+    let active = true;
+    setHistoryLoading(true);
+    fetch(`/api/price-history?${params}`, { cache: "no-store" })
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Could not load price history.");
+        return data;
+      })
+      .then((data) => {
+        if (!active) return;
+        setPriceHistory(Array.isArray(data.changes) ? data.changes : []);
+      })
+      .catch((err) => { if (active) setError(err instanceof Error ? err.message : "Could not load price history."); })
+      .finally(() => { if (active) setHistoryLoading(false); });
+    return () => { active = false; };
+  }, [activeTab, historyFrom, historyTo, historySearch]);
 
   function draftFor(product: Product): Draft {
     const base = readPrice(product.base_price);
@@ -162,11 +205,22 @@ function PriceManagementPageView() {
         <p className="text-sm uppercase tracking-[0.3em] text-blue-600">
           Price Management
         </p>
-        <h1 className="text-3xl font-semibold uppercase">Pricing</h1>
+        <h1 className="text-3xl font-semibold uppercase">{activeTab}</h1>
         <p className="mt-1 text-sm text-slate-500">
           ADMIN-ONLY · ADJUST MARGINS &amp; BASE PRICES
         </p>
       </div>
+
+      <div className="mb-5 flex gap-2 border-b border-[#e2e8f0]">
+        {(["Pricing", "Price History"] as const).map((tab) => (
+          <button key={tab} type="button" onClick={() => setActiveTab(tab)}
+            className={`border-b-2 px-4 py-3 text-sm font-semibold transition ${activeTab === tab ? "border-blue-600 text-blue-700" : "border-transparent text-slate-500 hover:text-slate-700"}`}>
+            {tab}
+          </button>
+        ))}
+      </div>
+
+      {activeTab === "Pricing" ? <>
 
       <div className="mb-4">
         <div className="flex min-h-12 items-center justify-between gap-4 rounded-xl border border-[#e2e8f0] bg-[#ffffff] px-4 py-2">
@@ -291,6 +345,52 @@ function PriceManagementPageView() {
         onConfirm={confirmSavePrice}
         onCancel={() => setPriceToSave(null)}
       />
+      </> : <div className="space-y-5">
+        <div className="flex flex-wrap items-end gap-3 rounded-2xl border border-[#e2e8f0] bg-white p-4">
+          <label className="flex flex-col gap-1 text-xs text-slate-500">Start Date<input type="date" value={historyFrom} onChange={(event) => setHistoryFrom(event.target.value)} className="rounded-lg border border-[#e2e8f0] px-3 py-2 text-sm text-slate-800" /></label>
+          <label className="flex flex-col gap-1 text-xs text-slate-500">End Date<input type="date" value={historyTo} onChange={(event) => setHistoryTo(event.target.value)} className="rounded-lg border border-[#e2e8f0] px-3 py-2 text-sm text-slate-800" /></label>
+          <input type="search" value={historySearch} onChange={(event) => setHistorySearch(event.target.value)} placeholder="Search product name" className="min-w-56 flex-1 rounded-lg border border-[#e2e8f0] px-3 py-2 text-sm" />
+          <button type="button" onClick={() => { setHistoryFrom(""); setHistoryTo(""); setHistorySearch(""); }} className="rounded-lg border border-[#e2e8f0] px-3 py-2 text-sm text-slate-600">Clear / All Dates</button>
+        </div>
+        <div className="overflow-x-auto rounded-2xl border border-[#e2e8f0] bg-white">
+          <table className="min-w-full text-left text-sm">
+            <thead className="bg-[#f1f5f9] text-slate-500">
+              <tr>
+                <th className="whitespace-nowrap px-4 py-3">Date / Time</th>
+                <th className="px-4 py-3">Product</th>
+                <th className="whitespace-nowrap px-4 py-3">Prev. Base Price</th>
+                <th className="whitespace-nowrap px-4 py-3">Prev. Margin %</th>
+                <th className="whitespace-nowrap px-4 py-3">Prev. Selling Price</th>
+                <th className="whitespace-nowrap px-4 py-3">New Base Price</th>
+                <th className="whitespace-nowrap px-4 py-3">New Margin %</th>
+                <th className="whitespace-nowrap px-4 py-3">New Selling Price</th>
+              </tr>
+            </thead>
+            <tbody>
+              {historyLoading ? <tr><td colSpan={8} className="px-4 py-8 text-center text-slate-500">Loading price history...</td></tr> : null}
+              {!historyLoading && priceHistory.length === 0 ? <tr><td colSpan={8} className="px-4 py-8 text-center text-slate-500">No price changes match the selected filters.</td></tr> : null}
+              {priceHistory.map((entry) => {
+                const baseChanged = priceChanged(entry.previous_base_price, entry.new_base_price);
+                const marginChanged = priceChanged(entry.previous_margin_pct, entry.new_margin_pct);
+                const sellingChanged = priceChanged(entry.previous_selling_price, entry.new_selling_price);
+                const changedClass = "font-semibold text-blue-700";
+                return (
+                  <tr key={entry.history_id} className="border-t border-[#e2e8f0]">
+                    <td className="whitespace-nowrap px-4 py-3">{new Date(entry.changed_at).toLocaleString()}</td>
+                    <td className="px-4 py-3">{entry.product.name}</td>
+                    <td className={`whitespace-nowrap px-4 py-3 ${baseChanged ? "text-slate-500" : "text-slate-700"}`}>{formatPrice(entry.previous_base_price)}</td>
+                    <td className={`whitespace-nowrap px-4 py-3 ${marginChanged ? "text-slate-500" : "text-slate-700"}`}>{Number(entry.previous_margin_pct).toFixed(2)}%</td>
+                    <td className={`whitespace-nowrap px-4 py-3 ${sellingChanged ? "text-slate-500" : "text-slate-700"}`}>{formatPrice(entry.previous_selling_price)}</td>
+                    <td className={`whitespace-nowrap px-4 py-3 ${baseChanged ? changedClass : "text-slate-700"}`}>{formatPrice(entry.new_base_price)}</td>
+                    <td className={`whitespace-nowrap px-4 py-3 ${marginChanged ? changedClass : "text-slate-700"}`}>{Number(entry.new_margin_pct).toFixed(2)}%</td>
+                    <td className={`whitespace-nowrap px-4 py-3 ${sellingChanged ? changedClass : "text-slate-700"}`}>{formatPrice(entry.new_selling_price)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>}
     </div>
   );
 }

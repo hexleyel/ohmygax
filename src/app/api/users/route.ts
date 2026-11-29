@@ -67,6 +67,8 @@ export async function POST(req: NextRequest) {
         full_name: body.full_name,
         role: body.role === "admin" ? "admin" : "cashier",
         must_change_password: true,
+        security_question: null,
+        security_answer_hash: null,
       },
     });
 

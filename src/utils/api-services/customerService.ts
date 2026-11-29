@@ -1,6 +1,9 @@
 export async function listCustomers() {
   const res = await fetch("/api/customers");
-  if (!res.ok) throw new Error("Failed to load customers");
+  if (!res.ok) {
+    const result = await res.json().catch(() => null);
+    throw new Error(result?.error || "Failed to load customers");
+  }
   return res.json();
 }
 

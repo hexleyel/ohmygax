@@ -30,6 +30,9 @@ export async function PUT(req: NextRequest) {
     if (entries.length !== Object.keys(body).length) {
       return NextResponse.json({ error: "Unknown setting." }, { status: 400 });
     }
+    if (entries.some(([key, value]) => key === "delivery_fee_per_unit" && (!Number.isFinite(Number(value)) || Number(value) < 0))) {
+      return NextResponse.json({ error: "Delivery fee must be a non-negative number." }, { status: 400 });
+    }
 
     await db.$transaction(
       entries.map(([key, value]) =>

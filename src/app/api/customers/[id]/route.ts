@@ -3,6 +3,7 @@ import db from "@/lib/db";
 import { AuthError, requireAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
 import { serialize } from "@/lib/serialize";
+import { isValidContactNumber } from "@/lib/validation";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -29,6 +30,9 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
   try {
     const session = requireAuth(req);
     const body = await req.json();
+    if (!isValidContactNumber(body.phone)) {
+      return NextResponse.json({ error: "Contact number must contain 7 to 11 digits." }, { status: 400 });
+    }
     const customer_id = Number(id);
 
     const updated = await db.customer.update({

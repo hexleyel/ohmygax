@@ -3,6 +3,7 @@ import db from "@/lib/db";
 import { AuthError, requireAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
 import { serialize } from "@/lib/serialize";
+import { isValidContactNumber } from "@/lib/validation";
 
 export async function GET(req: NextRequest) {
   try {
@@ -29,7 +30,11 @@ export async function GET(req: NextRequest) {
     if (error instanceof AuthError) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }
-    throw error;
+    console.error("Failed to list customers:", error);
+    return NextResponse.json(
+      { error: "Unable to load customers. Check that MySQL is running, then try again." },
+      { status: 503 },
+    );
   }
 }
 
@@ -37,6 +42,9 @@ export async function POST(req: NextRequest) {
   try {
     const session = requireAuth(req);
     const body = await req.json();
+    if (!isValidContactNumber(body.phone)) {
+      return NextResponse.json({ error: "Contact number must contain 7 to 11 digits." }, { status: 400 });
+    }
 
     const customer = await db.customer.create({
       data: {

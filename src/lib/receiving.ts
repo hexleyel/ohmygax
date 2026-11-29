@@ -55,6 +55,9 @@ export function validateReceipt(input: ReceiptInput): string | null {
   }
 
   if (status === "back-order") {
+    if (!input.note.trim()) {
+      return "A back-order line needs a note explaining the discrepancy.";
+    }
     if (missingQty === 0 && damagedQty === 0 && excessQty === 0) {
       return "A back-order line needs at least one of missing, damaged or excess to be more than zero.";
     }

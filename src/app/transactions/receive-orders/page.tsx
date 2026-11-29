@@ -19,6 +19,7 @@ import {
 } from "@/utils/api-services/purchaseOrderService";
 import { listWarehouseLocations } from "@/utils/api-services/warehouseLocationService";
 import { realBinLocation } from "@/lib/binLocations";
+import AdminOnly from "@/components/AdminOnly";
 
 type POLine = {
   id: number;
@@ -570,7 +571,11 @@ function ReceiveOrdersPageView() {
 }
 
 export default function ReceiveOrdersPage() {
-  return <ReceiveOrdersPageView />;
+  return (
+    <AdminOnly>
+      <ReceiveOrdersPageView />
+    </AdminOnly>
+  );
 }
 
 function QtyField({

@@ -12,6 +12,7 @@ type ZReportRecord = {
   total_vat: number;
   cash_sales: number;
   gcash_sales: number;
+  cash_denominations: Record<string, number> | null;
 };
 
 function fmt(n: number) {
@@ -182,6 +183,16 @@ function ZReportHistoryView() {
                             <Detail label="GCash Sales" value={fmt(Number(r.gcash_sales))} />
                             <Detail label="Total VAT" value={fmt(Number(r.total_vat))} />
                             <Detail label="Total Sales" value={fmt(Number(r.total_sales))} highlight />
+                          </div>
+                          <div className="mt-5 border-t border-[#e2e8f0] pt-4">
+                            <h3 className="mb-3 text-sm font-semibold text-slate-700">Cash Denominations</h3>
+                            {r.cash_denominations && Object.entries(r.cash_denominations).some(([, quantity]) => Number(quantity) > 0) ? (
+                              <div className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-5">
+                                {Object.entries(r.cash_denominations).filter(([, quantity]) => Number(quantity) > 0).sort(([a], [b]) => Number(b) - Number(a)).map(([denomination, quantity]) => (
+                                  <div key={denomination} className="rounded-lg bg-white px-3 py-2 text-slate-700">{denomination} - {quantity} <span className="text-slate-400">({fmt(Number(denomination) * Number(quantity))})</span></div>
+                                ))}
+                              </div>
+                            ) : <p className="text-sm text-slate-400">No cash denominations recorded</p>}
                           </div>
                         </td>
                       </tr>

@@ -36,6 +36,9 @@ export async function POST(req: NextRequest) {
         total_vat: summary.totalVat,
         cash_sales: summary.cashSales,
         gcash_sales: summary.gcashSales,
+        ...(summary.cashDenominations !== null
+          ? { cash_denominations: summary.cashDenominations as Exclude<typeof summary.cashDenominations, null> }
+          : {}),
       },
     });
 

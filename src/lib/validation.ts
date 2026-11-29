@@ -18,3 +18,9 @@ export function isValidPhMobile(input: string) {
 }
 
 export const PH_MOBILE_HINT = "Use an 11-digit number starting 09, e.g. 09171234567.";
+
+export function isValidContactNumber(input: string) {
+  return /^\d{7,11}$/.test(String(input ?? ""));
+}
+
+export const CONTACT_NUMBER_HINT = "Enter 7 to 11 digits.";

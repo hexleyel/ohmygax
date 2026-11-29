@@ -77,6 +77,9 @@ type PO = {
 };
 
 type ConfirmationLine = Line & { item_id: number };
+type PendingLineRemoval =
+  | { source: "form"; lineIndex: number; productName: string }
+  | { source: "confirmation"; itemId: number; productName: string };
 
 const PAGE_SIZE = 5;
 
@@ -108,6 +111,7 @@ function PurchaseOrdersPageView() {
   const [supplierId, setSupplierId] = useState("");
   const [estimatedDeliveryDate, setEstimatedDeliveryDate] = useState("");
   const [lines, setLines] = useState<Line[]>([{ ...emptyLine }]);
+  const [pendingLineRemoval, setPendingLineRemoval] = useState<PendingLineRemoval | null>(null);
   const [activeProductLine, setActiveProductLine] = useState<number | null>(null);
   const [activeCategoryLine, setActiveCategoryLine] = useState<number | null>(null);
   const [activeUomLine, setActiveUomLine] = useState<number | null>(null);
@@ -128,6 +132,20 @@ function PurchaseOrdersPageView() {
   const [cancelTarget, setCancelTarget] = useState<PO | null>(null);
   const [saving, setSaving] = useState(false);
   const minimumDeliveryDate = todayInManila();
+
+  useEffect(() => {
+    if (!pendingLineRemoval) return;
+
+    function handleEscape(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setPendingLineRemoval(null);
+    }
+
+    document.addEventListener("keydown", handleEscape, true);
+    return () => document.removeEventListener("keydown", handleEscape, true);
+  }, [pendingLineRemoval]);
 
   async function load() {
     const [poData, supplierData, productData, categoryData] = await Promise.all([
@@ -255,9 +273,31 @@ function PurchaseOrdersPageView() {
     setActiveUomLine(null);
   }
 
-  function removeLine(index: number) {
-    setDuplicateWarning("");
-    setLines((current) => current.length <= 1 ? current : current.filter((_, i) => i !== index));
+  function requestLineRemoval(index: number) {
+    const line = lines[index];
+    if (!line || lines.length <= 1) return;
+    const product = products.find((candidate) => candidate.product_id === line.product_id);
+    const productName = product?.name || [line.product_family, line.variant_search].filter(Boolean).join(" / ") || line.product_search || "this item";
+    setPendingLineRemoval({ source: "form", lineIndex: index, productName });
+  }
+
+  function requestConfirmationLineRemoval(itemId: number) {
+    const line = confirmLines.find((candidate) => candidate.item_id === itemId);
+    if (!line || confirmLines.length <= 1) return;
+    const product = products.find((candidate) => candidate.product_id === line.product_id);
+    const productName = product?.name || line.product_search || line.variant_search || "this item";
+    setPendingLineRemoval({ source: "confirmation", itemId, productName });
+  }
+
+  function confirmLineRemoval() {
+    if (!pendingLineRemoval) return;
+    if (pendingLineRemoval.source === "form") {
+      setDuplicateWarning("");
+      setLines((current) => current.length <= 1 ? current : current.filter((_, index) => index !== pendingLineRemoval.lineIndex));
+    } else {
+      setConfirmLines((current) => current.length <= 1 ? current : current.filter((line) => line.item_id !== pendingLineRemoval.itemId));
+    }
+    setPendingLineRemoval(null);
   }
 
   const filledLines = lines.filter((l) => l.product_id > 0);
@@ -478,7 +518,7 @@ function PurchaseOrdersPageView() {
     const unitCost = Number(line.unit_cost);
     return sum + (Number.isFinite(quantity) ? quantity : 0) * (Number.isFinite(unitCost) ? unitCost : 0);
   }, 0);
-  const canEditIssuedOrder = Boolean(user?.role === "admin" && confirmTarget?.status === "issued");
+  const canEditIssuedOrder = Boolean(confirmTarget?.status === "issued");
   const confirmationPayload = confirmLines.map(({ item_id, product_id, quantity, unit_cost }) => ({ item_id: item_id > 0 ? item_id : null, product_id, quantity: Number(quantity), unit_cost: Number(unit_cost) }));
   const currentConfirmationSignature = JSON.stringify(confirmationPayload);
   const confirmationDirty = currentConfirmationSignature !== confirmBaseline;
@@ -864,7 +904,7 @@ function PurchaseOrdersPageView() {
 
               <button
                 type="button"
-                onClick={() => removeLine(index)}
+                onClick={() => requestLineRemoval(index)}
                 disabled={lines.length <= 1}
                 title="Remove this line"
                 aria-label="Remove line"
@@ -984,6 +1024,47 @@ function PurchaseOrdersPageView() {
         label="purchase orders"
       />
       </> : null}
+
+      {pendingLineRemoval ? (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/50 p-4"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setPendingLineRemoval(null);
+          }}
+        >
+          <section
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="remove-po-line-title"
+            aria-describedby="remove-po-line-message"
+            className="w-full max-w-md rounded-2xl border border-[#e2e8f0] bg-white p-6 shadow-2xl"
+          >
+            <h2 id="remove-po-line-title" className="text-lg font-semibold text-slate-900">
+              Remove line item?
+            </h2>
+            <p id="remove-po-line-message" className="mt-2 text-sm leading-6 text-slate-600">
+              Are you sure you want to remove “{pendingLineRemoval.productName}” from this purchase order?
+            </p>
+            <div className="mt-6 flex gap-3">
+              <button
+                type="button"
+                autoFocus
+                onClick={() => setPendingLineRemoval(null)}
+                className="min-h-11 flex-1 rounded-lg border border-[#e2e8f0] px-4 py-2 text-sm font-semibold text-slate-600 transition hover:border-slate-400 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={confirmLineRemoval}
+                className="min-h-11 flex-1 rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-red-700"
+              >
+                Remove Item
+              </button>
+            </div>
+          </section>
+        </div>
+      ) : null}
 
       <ConfirmDialog
         open={confirmOpen}
@@ -1124,7 +1205,7 @@ function PurchaseOrdersPageView() {
                         <span className="text-right tabular-nums"><input aria-label="Quantity" disabled={confirmModalMode === "view" && !canEditIssuedOrder} type="number" min="1" step="1" value={line.quantity} onChange={(event) => updateConfirmationLine(itemKey, { quantity: event.target.value })} className="no-print w-full rounded-md border border-slate-300 px-2 py-2 text-right tabular-nums" /><span className="print-only">{line.quantity}</span></span>
                         <span aria-label="Unit price" className="text-right tabular-nums"><span className="no-print">{peso(unitPrice)}</span><span className="print-only">{peso(unitPrice)}</span></span>
                         <span className="text-right font-medium tabular-nums">{peso((Number.isFinite(quantity) ? quantity : 0) * (Number.isFinite(unitPrice) ? unitPrice : 0))}</span>
-                        <button type="button" aria-label="Remove item" title="Remove item" disabled={confirmLines.length <= 1 || (confirmModalMode === "view" && !canEditIssuedOrder)} onClick={() => setConfirmLines((current) => current.length <= 1 ? current : current.filter((row) => row.item_id !== itemKey))} className="no-print mx-auto flex h-8 w-8 items-center justify-center rounded-md border border-slate-300 text-slate-600 hover:border-red-400 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40">×</button>
+                        <button type="button" aria-label="Remove item" title="Remove item" disabled={confirmLines.length <= 1 || (confirmModalMode === "view" && !canEditIssuedOrder)} onClick={() => requestConfirmationLineRemoval(itemKey)} className="no-print mx-auto flex h-8 w-8 items-center justify-center rounded-md border border-slate-300 text-slate-600 hover:border-red-400 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40">×</button>
                       </div>
                     );
                   })}

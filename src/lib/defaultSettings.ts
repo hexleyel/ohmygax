@@ -2,6 +2,7 @@
 export const DEFAULT_SETTINGS: Record<string, string> = {
   vat_rate: "12",
   cylinder_exchange_fee: "150",
+  delivery_fee_per_unit: "15",
   bulk_discount_threshold: "5",
   bulk_discount_rate: "5",
   senior_discount_rate: "20",

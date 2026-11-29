@@ -67,6 +67,11 @@ function SettingsPageInner() {
   const [voidPinConfigured, setVoidPinConfigured] = useState(false);
   const [voidPinMessage, setVoidPinMessage] = useState("");
   const [voidPinBusy, setVoidPinBusy] = useState(false);
+  const [recoveryQuestion, setRecoveryQuestion] = useState("");
+  const [recoveryAnswer, setRecoveryAnswer] = useState("");
+  const [recoveryQuestionBusy, setRecoveryQuestionBusy] = useState(false);
+  const [recoveryQuestionMessage, setRecoveryQuestionMessage] = useState("");
+  const [recoveryQuestionError, setRecoveryQuestionError] = useState("");
 
   const isAdmin = user?.role === "admin";
 
@@ -91,6 +96,13 @@ function SettingsPageInner() {
     setSettingsDraft(safeSettings);
 
     if (isAdmin) {
+      try {
+        const response = await fetch("/api/auth/recovery-question", { cache: "no-store" });
+        const profile = await response.json();
+        if (response.ok) setRecoveryQuestion(typeof profile.question === "string" ? profile.question : "");
+      } catch {
+        setRecoveryQuestion("");
+      }
       try {
         const pinStatus = await fetch("/api/settings/void-pin").then((response) => response.json());
         setVoidPinConfigured(Boolean(pinStatus.configured));
@@ -154,6 +166,33 @@ function SettingsPageInner() {
       setPwError(err instanceof Error ? err.message : "Failed to change password");
     } finally {
       setPwBusy(false);
+    }
+  }
+
+  async function saveRecoveryQuestion(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setRecoveryQuestionError("");
+    setRecoveryQuestionMessage("");
+    if (!recoveryQuestion.trim() || !recoveryAnswer.trim()) {
+      setRecoveryQuestionError("Enter both a recovery question and its answer.");
+      return;
+    }
+    setRecoveryQuestionBusy(true);
+    try {
+      const response = await fetch("/api/auth/recovery-question", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: recoveryQuestion, answer: recoveryAnswer }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || "Could not save recovery settings.");
+      setRecoveryQuestion(data.question || recoveryQuestion.trim());
+      setRecoveryAnswer("");
+      setRecoveryQuestionMessage("Recovery question saved to your Administrator account. The answer is stored securely.");
+    } catch (error) {
+      setRecoveryQuestionError(error instanceof Error ? error.message : "Could not save recovery settings.");
+    } finally {
+      setRecoveryQuestionBusy(false);
     }
   }
 
@@ -411,6 +450,27 @@ function SettingsPageInner() {
             onSubmit={handleChangePassword}
             submitLabel="Update Password"
           />
+          {isAdmin ? (
+            <form onSubmit={saveRecoveryQuestion} className="mt-6 space-y-3 border-t border-[#e2e8f0] pt-5">
+              <div>
+                <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-600">My Recovery Question</h2>
+                <p className="mt-1 text-xs leading-5 text-slate-500">This recovery information belongs only to your Administrator account. Enter the answer again whenever you update it; saved answers are never displayed.</p>
+              </div>
+              <label className="block text-xs font-medium text-slate-500">
+                Security Question
+                <input maxLength={255} required value={recoveryQuestion} onChange={(event) => setRecoveryQuestion(event.target.value)} placeholder="Enter a question only you can answer" className="mt-1.5 w-full rounded-lg border border-[#e2e8f0] bg-[#f1f5f9] px-3 py-2 text-sm text-slate-900" />
+              </label>
+              <label className="block text-xs font-medium text-slate-500">
+                Security Answer
+                <input maxLength={255} required type="password" autoComplete="off" value={recoveryAnswer} onChange={(event) => setRecoveryAnswer(event.target.value)} placeholder="Enter or update your answer" className="mt-1.5 w-full rounded-lg border border-[#e2e8f0] bg-[#f1f5f9] px-3 py-2 text-sm text-slate-900" />
+              </label>
+              {recoveryQuestionError ? <p role="alert" className="text-sm text-red-600">{recoveryQuestionError}</p> : null}
+              {recoveryQuestionMessage ? <p role="status" className="text-sm text-emerald-700">{recoveryQuestionMessage}</p> : null}
+              <div className="flex justify-end">
+                <button type="submit" disabled={recoveryQuestionBusy} className="rounded-lg border border-[#e2e8f0] px-3 py-2 text-xs font-semibold text-slate-700 transition hover:border-blue-600 hover:text-blue-700 disabled:opacity-50">{recoveryQuestionBusy ? "Saving..." : "Save Recovery Question"}</button>
+              </div>
+            </form>
+          ) : null}
         </div>
 
         {isAdmin ? (
@@ -419,13 +479,15 @@ function SettingsPageInner() {
               <p className="text-sm font-semibold uppercase tracking-wide text-slate-600">
                 User &amp; Account Management
               </p>
-              <button
-                type="button"
-                onClick={() => showAddUser ? closeAddUser() : setShowAddUser(true)}
-                className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-blue-700"
-              >
-                {showAddUser ? "Cancel" : "New User"}
-              </button>
+              {!showAddUser ? (
+                <button
+                  type="button"
+                  onClick={() => setShowAddUser(true)}
+                  className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-blue-700"
+                >
+                  New User
+                </button>
+              ) : null}
             </div>
 
             {showAddUser ? (
@@ -584,6 +646,12 @@ function SettingsPageInner() {
                     currency
                   />
                   <SettingField
+                    label="Delivery Fee (₱ per LPG unit)"
+                    value={settingsDraft.delivery_fee_per_unit}
+                    onChange={(v) => setSettingsDraft({ ...settingsDraft, delivery_fee_per_unit: v })}
+                    currency
+                  />
+                  <SettingField
                     label="Bulk Discount Threshold (units)"
                     value={settingsDraft.bulk_discount_threshold}
                     onChange={(v) => setSettingsDraft({ ...settingsDraft, bulk_discount_threshold: v })}
@@ -612,6 +680,7 @@ function SettingsPageInner() {
                 <p className="mb-2 font-semibold uppercase text-slate-600">Current Values</p>
                 <p>CURRENT VAT · {settings.vat_rate}%</p>
                 <p>CYLINDER EXCHANGE FEE · ₱{settings.cylinder_exchange_fee}</p>
+                <p>DELIVERY FEE · ₱{settings.delivery_fee_per_unit} per LPG unit</p>
                 <p>
                   BULK DISCOUNT · {settings.bulk_discount_threshold}+ units ={" "}
                   {settings.bulk_discount_rate}% off
@@ -926,6 +995,7 @@ function SettingField({
         {currency ? <span aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-500">₱</span> : null}
         <input
           type="number"
+          min={0}
           className={`w-full rounded-lg border border-[#e2e8f0] bg-[#f1f5f9] py-2 pr-3 text-sm ${currency ? "pl-8" : "px-3"}`}
           value={value ?? ""}
           onChange={(e) => onChange(e.target.value)}
