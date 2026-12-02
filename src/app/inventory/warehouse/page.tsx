@@ -19,12 +19,24 @@ type Product = {
   location: string | null;
   base_price: number;
   selling_price: number;
+  next_reserve_batch: { reserve_qty: number; base_price: number; selling_price: number } | null;
 };
 
 type ArchivedLocation = { code: string; location_type: string; archived_at: string | null };
 
 function hasPendingMargin(product: Product) {
   return Number(product.base_price) <= 0 || Number(product.selling_price) <= 0;
+}
+
+function reservePriceMatchesCurrent(product: Product) {
+  const batch = product.next_reserve_batch;
+  return Boolean(batch) &&
+    Math.round(Number(product.base_price) * 100) === Math.round(Number(batch?.base_price) * 100) &&
+    Math.round(Number(product.selling_price) * 100) === Math.round(Number(batch?.selling_price) * 100);
+}
+
+function canTransferReserveBatch(product: Product) {
+  return product.old_stock_qty === 0 || reservePriceMatchesCurrent(product);
 }
 
 function WarehousePageView() {
@@ -111,7 +123,8 @@ function WarehousePageView() {
   function requestStockTransfer(event: React.FormEvent) {
     event.preventDefault();
     const quantity = Number(transferQuantity);
-    if (!transferProduct || !Number.isInteger(quantity) || quantity < 1 || quantity > transferProduct.new_stock_qty) return;
+    const maxQuantity = transferProduct?.next_reserve_batch?.reserve_qty ?? 0;
+    if (!transferProduct || !canTransferReserveBatch(transferProduct) || !Number.isInteger(quantity) || quantity < 1 || quantity > maxQuantity) return;
     setTransferConfirmOpen(true);
   }
 
@@ -339,11 +352,16 @@ function WarehousePageView() {
               <dt className="text-slate-500">Bin ID</dt><dd className="text-right font-mono">{realBinLocation(transferProduct.location) || "UNASSIGNED"}</dd>
               <dt className="text-slate-500">Current Stock</dt><dd className="text-right tabular-nums">{transferProduct.old_stock_qty}</dd>
               <dt className="text-slate-500">Reserve Stock</dt><dd className="text-right tabular-nums">{transferProduct.new_stock_qty}</dd>
+              <dt className="text-slate-500">Current product price</dt><dd className="text-right tabular-nums">₱{Number(transferProduct.base_price).toFixed(2)} base · ₱{Number(transferProduct.selling_price).toFixed(2)} selling</dd>
+              <dt className="text-slate-500">Oldest reserve price</dt><dd className="text-right tabular-nums">{transferProduct.next_reserve_batch ? `₱${Number(transferProduct.next_reserve_batch.base_price).toFixed(2)} base · ₱${Number(transferProduct.next_reserve_batch.selling_price).toFixed(2)} selling` : "No FIFO layer recorded"}</dd>
+              <dt className="text-slate-500">Available in this price layer</dt><dd className="text-right tabular-nums">{transferProduct.next_reserve_batch?.reserve_qty ?? 0}</dd>
             </dl>
+            {transferProduct.old_stock_qty > 0 && !reservePriceMatchesCurrent(transferProduct) ? <p role="alert" className="mb-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">Current Stock has a different price. Sell it before transferring this batch.</p> : null}
+            {transferProduct.old_stock_qty === 0 && !reservePriceMatchesCurrent(transferProduct) ? <p className="mb-4 rounded-lg bg-blue-50 p-3 text-sm text-blue-800">Current Stock is empty. The product price will update to this batch when transferred.</p> : null}
             <label className="block text-sm font-medium text-slate-700">Quantity to transfer from Reserve to Current Stock
-              <input autoFocus type="number" min="1" max={transferProduct.new_stock_qty} step="1" required value={transferQuantity} onChange={(event) => { setTransferQuantity(event.target.value); setTransferError(""); }} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-right tabular-nums" />
+              <input autoFocus type="number" min="1" max={transferProduct.next_reserve_batch?.reserve_qty ?? 0} step="1" required disabled={!canTransferReserveBatch(transferProduct)} value={transferQuantity} onChange={(event) => { setTransferQuantity(event.target.value); setTransferError(""); }} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-right tabular-nums disabled:cursor-not-allowed disabled:bg-slate-100" />
             </label>
-            {Number.isInteger(Number(transferQuantity)) && Number(transferQuantity) >= 1 && Number(transferQuantity) <= transferProduct.new_stock_qty ? (
+            {Number.isInteger(Number(transferQuantity)) && Number(transferQuantity) >= 1 && Number(transferQuantity) <= (transferProduct.next_reserve_batch?.reserve_qty ?? 0) ? (
               <div className="mt-4 rounded-xl border border-blue-100 bg-blue-50 p-4 text-sm">
                 <p className="mb-2 font-semibold text-slate-800">New balances</p>
                 <div className="flex justify-between"><span>New Current Stock</span><span className="font-semibold tabular-nums">{transferProduct.old_stock_qty + Number(transferQuantity)}</span></div>
@@ -353,7 +371,7 @@ function WarehousePageView() {
             {transferError ? <p role="alert" className="mt-4 text-sm text-red-600">{transferError}</p> : null}
             <div className="mt-6 flex justify-end gap-2">
               <button type="button" disabled={transferSubmitting} onClick={() => setTransferProduct(null)} className="rounded-lg border border-slate-200 px-4 py-2 text-sm text-slate-600 hover:bg-slate-50">Cancel</button>
-              <button type="submit" disabled={transferSubmitting || !Number.isInteger(Number(transferQuantity)) || Number(transferQuantity) < 1 || Number(transferQuantity) > transferProduct.new_stock_qty} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60">Confirm Transfer</button>
+              <button type="submit" disabled={transferSubmitting || !canTransferReserveBatch(transferProduct) || !Number.isInteger(Number(transferQuantity)) || Number(transferQuantity) < 1 || Number(transferQuantity) > (transferProduct.next_reserve_batch?.reserve_qty ?? 0)} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60">Confirm Transfer</button>
             </div>
           </form>
         </div>

@@ -157,11 +157,6 @@ export async function POST(req: NextRequest) {
       include: { supplier: true, items: { include: { product: true, warehouseLocation: true } } },
     });
 
-    await db.$transaction(items.map((item) => db.product.update({
-      where: { product_id: Number(item.product_id) },
-      data: { base_price: Number(item.unit_cost) },
-    })));
-
     // Derived from the id so PO numbers are unique and sequential.
     const referenceNo = buildPurchaseOrderNo(order.po_id, order.order_date);
     const withRef = await db.purchaseOrder.update({

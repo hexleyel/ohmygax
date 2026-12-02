@@ -7,6 +7,7 @@ import { serialize } from "@/lib/serialize";
 import { stockTierQuantities } from "@/lib/stockTiers";
 import { cylinderCategoryCodes } from "@/lib/categories";
 import { isCylinderProduct } from "@/lib/productCategories";
+import { createReserveStockBatch } from "@/lib/stockBatches";
 
 export async function GET(req: NextRequest) {
   try {
@@ -53,14 +54,22 @@ export async function GET(req: NextRequest) {
     // Ordered by the order's own date rather than the row id, because the id
     // only reflects insertion order. A cancelled order was never bought at
     // that price, so it is excluded rather than quoted back as the latest.
-    const [poItems, cylinderCodes] = await Promise.all([db.purchaseOrderItem.findMany({
+    const [poItems, reserveBatches, cylinderCodes] = await Promise.all([db.purchaseOrderItem.findMany({
       where: { purchaseOrder: { status: { in: ["pending", "back-order", "received"] } } },
       orderBy: [{ purchaseOrder: { order_date: "desc" } }, { id: "desc" }],
       select: { product_id: true, unit_cost: true },
+    }), db.productStockBatch.findMany({
+      where: { product_id: { in: products.map((product) => product.product_id) }, reserve_qty: { gt: 0 } },
+      orderBy: [{ received_at: "asc" }, { batch_id: "asc" }],
+      select: { product_id: true, batch_id: true, reserve_qty: true, base_price: true, selling_price: true, received_at: true },
     }), cylinderCategoryCodes()]);
     const lastCost = new Map<number, unknown>();
+    const oldestReserveBatch = new Map<number, (typeof reserveBatches)[number]>();
     for (const item of poItems) {
       if (!lastCost.has(item.product_id)) lastCost.set(item.product_id, item.unit_cost);
+    }
+    for (const batch of reserveBatches) {
+      if (!oldestReserveBatch.has(batch.product_id)) oldestReserveBatch.set(batch.product_id, batch);
     }
 
     return NextResponse.json(
@@ -72,6 +81,7 @@ export async function GET(req: NextRequest) {
             new_stock_qty: tiers.newStock,
             old_stock_qty: tiers.oldStock,
             last_unit_cost: lastCost.get(p.product_id) ?? null,
+            next_reserve_batch: oldestReserveBatch.get(p.product_id) ?? null,
           };
         }),
       ),
@@ -150,6 +160,16 @@ export async function POST(req: NextRequest) {
           status: "active",
         },
       });
+
+      if (initialStock > 0) {
+        await createReserveStockBatch(tx, {
+          productId: created.product_id,
+          purchaseOrderItemId: null,
+          quantity: initialStock,
+          basePrice: Number(created.base_price),
+          sellingPrice: Number(created.selling_price),
+        });
+      }
 
       return tx.product.update({
         where: { product_id: created.product_id },

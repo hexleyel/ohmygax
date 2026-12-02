@@ -7,6 +7,8 @@ import { BIN_LOCATION_HINT, isBinLocation, normalizeBinLocation } from "@/lib/bi
 import { serialize } from "@/lib/serialize";
 import { calculateMarginPct, calculateSellingPrice } from "@/lib/calc";
 import { applyCategoryProductPrefix } from "@/lib/reference";
+import { setPriceForUnpricedLegacyReserve } from "@/lib/stockBatches";
+import { stockTierQuantities } from "@/lib/stockTiers";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -77,6 +79,16 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
     if (changingPricing && selling_price <= 0) {
       return NextResponse.json({ error: "Enter a selling price above ₱0.00 before saving product pricing." }, { status: 400 });
     }
+    const priceActuallyChanges =
+      Number(existing.base_price) !== base_price ||
+      Number(existing.margin_pct) !== margin_pct ||
+      Number(existing.selling_price) !== selling_price;
+    if (changingPricing && priceActuallyChanges && stockTierQuantities(existing).oldStock > 0) {
+      return NextResponse.json(
+        { error: "Current Stock still contains an older price layer. Sell it before changing this product's price." },
+        { status: 409 },
+      );
+    }
 
     const updated = await db.$transaction(async (tx) => {
       if (status === "active" && location) {
@@ -113,6 +125,14 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
           status,
         },
       });
+      if (changingPricing) {
+        await setPriceForUnpricedLegacyReserve(
+          tx,
+          product_id,
+          Number(next.base_price),
+          Number(next.selling_price),
+        );
+      }
       if (
         Number(existing.base_price) !== Number(next.base_price) ||
         Number(existing.margin_pct) !== Number(next.margin_pct) ||

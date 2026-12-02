@@ -37,6 +37,7 @@ export async function POST(req: NextRequest) {
       await tx.transaction.deleteMany();
       await tx.deliveryItem.deleteMany();
       await tx.delivery.deleteMany();
+      await tx.productStockBatch.deleteMany();
       await tx.purchaseOrderItem.deleteMany();
       await tx.purchaseOrder.deleteMany();
       await tx.productSupplier.deleteMany();
@@ -60,6 +61,7 @@ export async function POST(req: NextRequest) {
       await tx.cashSession.createMany({ data: rows(data.cashSessions) });
       await tx.purchaseOrder.createMany({ data: rows(data.purchaseOrders) });
       await tx.purchaseOrderItem.createMany({ data: rows(data.purchaseOrderItems) });
+      await tx.productStockBatch.createMany({ data: rows(data.stockBatches) });
       await tx.delivery.createMany({ data: rows(data.deliveries) });
       await tx.deliveryItem.createMany({ data: rows(data.deliveryItems) });
       await tx.transaction.createMany({ data: rows(data.transactions) });

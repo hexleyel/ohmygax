@@ -12,6 +12,7 @@ import { serialize } from "@/lib/serialize";
 import { cylinderCategoryCodes } from "@/lib/categories";
 import { isCylinderProduct } from "@/lib/productCategories";
 import { getActiveCashSession, isCashierLockedForToday } from "@/lib/cashierShift";
+import { consumeActiveBatchesFIFO, FifoStockError } from "@/lib/stockBatches";
 
 type CartItem = {
   product_id: number;
@@ -369,10 +370,10 @@ export async function POST(req: NextRequest) {
           });
         }
         const tiers = stockTierQuantities(currentStock);
-        const quantityAuthorization = overrideAuthorizations.get(product.product_id)?.quantity;
-        if (tiers.oldStock < item.quantity && !quantityAuthorization) {
-          throw new InsufficientStockError(product.name);
+        if (tiers.oldStock < item.quantity) {
+          throw new FifoStockError(`Insufficient In Stock for ${product.name}. Transfer Reserve Stock before checkout.`);
         }
+        await consumeActiveBatchesFIFO(tx, product.product_id, item.quantity);
         const nextTiers = {
           newStock: tiers.newStock,
           oldStock: tiers.oldStock - item.quantity,
@@ -477,6 +478,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }
     if (error instanceof InsufficientStockError) {
+      return NextResponse.json({ error: error.message }, { status: 409 });
+    }
+    if (error instanceof FifoStockError) {
       return NextResponse.json({ error: error.message }, { status: 409 });
     }
     if (error instanceof PosOverrideRejectedError) {

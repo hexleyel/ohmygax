@@ -3,6 +3,7 @@ import db from "@/lib/db";
 import { AuthError, requireAuth } from "@/lib/auth";
 import { serialize } from "@/lib/serialize";
 import { stockTierQuantities } from "@/lib/stockTiers";
+import { createActiveStockBatch, createReserveStockBatch } from "@/lib/stockBatches";
 
 type RouteParams = { params: Promise<{ logId: string }> };
 
@@ -52,6 +53,22 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         },
       });
       if (update.count !== 1) throw new Error("Stock changed while restoring. Refresh and try again.");
+      if (isNew) {
+        await createReserveStockBatch(tx, {
+          productId: product.product_id,
+          purchaseOrderItemId: null,
+          quantity,
+          basePrice: Number(product.base_price),
+          sellingPrice: Number(product.selling_price),
+        });
+      } else {
+        await createActiveStockBatch(tx, {
+          productId: product.product_id,
+          quantity,
+          basePrice: Number(product.base_price),
+          sellingPrice: Number(product.selling_price),
+        });
+      }
 
       await tx.inventoryLog.create({
         data: {

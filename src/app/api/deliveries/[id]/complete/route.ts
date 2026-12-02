@@ -6,7 +6,8 @@ import { reclassifyCustomer } from "@/lib/customerClassification";
 import { ConflictError, InsufficientStockError } from "@/lib/errors";
 import { serialize } from "@/lib/serialize";
 import { cylinderCategoryCodes } from "@/lib/categories";
-import { consumeStockTiers, stockTierQuantities } from "@/lib/stockTiers";
+import { stockTierQuantities } from "@/lib/stockTiers";
+import { consumeActiveBatchesFIFO, FifoStockError } from "@/lib/stockBatches";
 import { loadSettings } from "@/lib/settings";
 import { calculateVatAmount } from "@/lib/calc";
 import { isCylinderProduct } from "@/lib/productCategories";
@@ -106,10 +107,11 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
           where: { product_id: item.product_id },
         });
         const tiers = stockTierQuantities(currentStock);
-        if (currentStock.stock_qty < item.quantity) {
+        if (tiers.oldStock < item.quantity) {
           throw new InsufficientStockError(item.product.name);
         }
-        const nextTiers = consumeStockTiers(tiers, item.quantity);
+        const nextTiers = { newStock: tiers.newStock, oldStock: tiers.oldStock - item.quantity };
+        await consumeActiveBatchesFIFO(tx, item.product_id, item.quantity);
         const stockUpdate = await tx.product.updateMany({
           where: { product_id: item.product_id, stock_qty: currentStock.stock_qty },
           data: {
@@ -235,6 +237,9 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: error.message }, { status: error.message.startsWith("No open shift") ? 400 : 409 });
     }
     if (error instanceof InsufficientStockError) {
+      return NextResponse.json({ error: error.message }, { status: 409 });
+    }
+    if (error instanceof FifoStockError) {
       return NextResponse.json({ error: error.message }, { status: 409 });
     }
     return NextResponse.json(

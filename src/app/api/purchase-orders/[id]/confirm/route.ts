@@ -5,6 +5,7 @@ import { writeAuditLog } from "@/lib/audit";
 import { serialize } from "@/lib/serialize";
 import { purchaseOrderLineKey } from "@/lib/purchaseOrderLineKey";
 import { rejectMutationAfterXReport } from "@/lib/shiftMutationGuard";
+import { calculateSellingPrice } from "@/lib/calc";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -50,7 +51,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       submittedItems.push({ item_id: isExistingItem ? itemId : null, product_id: productId, quantity, unit_cost: unitCost });
     }
     const productIds = [...submittedProductIds];
-    const activeProducts = await db.product.findMany({ where: { product_id: { in: productIds }, status: "active" }, select: { product_id: true, name: true, category: true, uom: true } });
+    const activeProducts = await db.product.findMany({ where: { product_id: { in: productIds }, status: "active" }, select: { product_id: true, name: true, category: true, uom: true, margin_pct: true } });
     if (activeProducts.length !== productIds.length) {
       return NextResponse.json({ error: "One or more selected products are no longer active." }, { status: 400 });
     }
@@ -83,6 +84,8 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
             product: { connect: { product_id: submitted.product_id } },
             quantity: submitted.quantity,
             unit_cost: submitted.unit_cost,
+            confirmed_base_price: submitted.unit_cost,
+            confirmed_selling_price: calculateSellingPrice(submitted.unit_cost, Number(productById.get(submitted.product_id)!.margin_pct)),
           },
         });
       }
@@ -93,13 +96,14 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       const newItems = submittedItems.filter((item) => item.item_id === null);
       if (newItems.length) {
         await tx.purchaseOrderItem.createMany({
-          data: newItems.map(({ product_id, quantity, unit_cost }) => ({ po_id: poId, product_id, quantity, unit_cost })),
-        });
-      }
-      for (const item of submittedItems) {
-        await tx.product.update({
-          where: { product_id: item.product_id },
-          data: { base_price: item.unit_cost },
+          data: newItems.map(({ product_id, quantity, unit_cost }) => ({
+            po_id: poId,
+            product_id,
+            quantity,
+            unit_cost,
+            confirmed_base_price: unit_cost,
+            confirmed_selling_price: calculateSellingPrice(unit_cost, Number(productById.get(product_id)!.margin_pct)),
+          })),
         });
       }
       return tx.purchaseOrder.update({

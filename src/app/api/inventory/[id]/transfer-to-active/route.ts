@@ -4,10 +4,13 @@ import { AuthError, requireAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
 import { serialize } from "@/lib/serialize";
 import { stockTierQuantities } from "@/lib/stockTiers";
+import { calculateMarginPct } from "@/lib/calc";
+import { syncPendingBatchPrice } from "@/lib/stockBatches";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
 class PendingMarginError extends Error {}
+class PriceMixError extends Error {}
 
 export async function POST(req: NextRequest, { params }: RouteParams) {
   try {
@@ -24,15 +27,42 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     const product = await db.$transaction(async (tx) => {
       const current = await tx.product.findUnique({ where: { product_id: productId } });
       if (!current) throw new Error("Product not found.");
-      if (Number(current.base_price) <= 0 || Number(current.selling_price) <= 0) {
-        throw new PendingMarginError("Please set the price margin in Price Management before releasing stock for sale.");
-      }
-
       const tiers = stockTierQuantities(current);
       if (quantity > tiers.newStock) {
         throw new Error(`Only ${tiers.newStock} units are available in Reserve Qty.`);
       }
 
+      const batch = await tx.productStockBatch.findFirst({
+        where: { product_id: productId, reserve_qty: { gt: 0 } },
+        orderBy: [{ received_at: "asc" }, { batch_id: "asc" }],
+      });
+      if (!batch) {
+        throw new PriceMixError("Reserve Stock has no price layer recorded. Reconcile its receipt history before transferring it.");
+      }
+      const nextBasePrice = Number(batch.base_price);
+      const nextSellingPrice = Number(batch.selling_price);
+      if (quantity > batch.reserve_qty) {
+        throw new PriceMixError(`This Reserve Stock price layer has ${batch.reserve_qty} units. Transfer that quantity first, then transfer the next price layer separately.`);
+      }
+      const priceDiffers =
+        Number(current.base_price) !== nextBasePrice ||
+        Number(current.selling_price) !== nextSellingPrice;
+      if (tiers.oldStock > 0 && priceDiffers) {
+        throw new PriceMixError("Current Stock already contains units at a different price. Sell that stock before transferring this batch.");
+      }
+      if (nextBasePrice <= 0 || nextSellingPrice <= 0) {
+        throw new PendingMarginError("Set a valid price for this Reserve Stock batch before releasing it for sale.");
+      }
+      const activateBatchPrice = tiers.oldStock === 0 && priceDiffers;
+      const nextMargin = activateBatchPrice
+        ? calculateMarginPct(nextBasePrice, nextSellingPrice)
+        : Number(current.margin_pct);
+
+      const batchUpdate = await tx.productStockBatch.updateMany({
+        where: { batch_id: batch.batch_id, reserve_qty: { gte: quantity } },
+        data: { reserve_qty: { decrement: quantity }, transferred_qty: { increment: quantity } },
+      });
+      if (batchUpdate.count === 0) throw new PriceMixError("Reserve Stock changed while transferring. Refresh and try again.");
       const update = await tx.product.updateMany({
         where: {
           product_id: productId,
@@ -43,9 +73,30 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         data: {
           new_stock_qty: tiers.newStock - quantity,
           old_stock_qty: tiers.oldStock + quantity,
+          ...(activateBatchPrice ? {
+            base_price: nextBasePrice,
+            selling_price: nextSellingPrice,
+            margin_pct: nextMargin ?? 0,
+          } : {}),
         },
       });
       if (update.count === 0) throw new Error("Stock changed while confirming. Refresh and try again.");
+      await syncPendingBatchPrice(tx, productId);
+
+      if (activateBatchPrice) {
+        await tx.priceHistory.create({
+          data: {
+            product_id: productId,
+            changed_by_id: session.user_id,
+            previous_base_price: current.base_price,
+            new_base_price: nextBasePrice,
+            previous_margin_pct: current.margin_pct,
+            new_margin_pct: nextMargin ?? 0,
+            previous_selling_price: current.selling_price,
+            new_selling_price: nextSellingPrice,
+          },
+        });
+      }
 
       await tx.inventoryLog.create({
         data: {
@@ -72,6 +123,9 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }
     if (error instanceof PendingMarginError) {
+      return NextResponse.json({ error: error.message }, { status: 409 });
+    }
+    if (error instanceof PriceMixError) {
       return NextResponse.json({ error: error.message }, { status: 409 });
     }
     console.error("Reserve to active stock transfer failed:", error);

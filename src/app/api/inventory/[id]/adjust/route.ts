@@ -5,6 +5,7 @@ import { writeAuditLog } from "@/lib/audit";
 import { InsufficientStockError } from "@/lib/errors";
 import { serialize } from "@/lib/serialize";
 import { stockTierQuantities, type StockTier } from "@/lib/stockTiers";
+import { consumeActiveBatchesFIFO, consumeReserveBatchesFIFO, createActiveStockBatch, createReserveStockBatch, FifoStockError } from "@/lib/stockBatches";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -65,6 +66,25 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       if (stockUpdate.count === 0) {
         throw new InsufficientStockError(product.name);
       }
+      if (mode === "DEDUCT") {
+        if (stockType === "new") await consumeReserveBatchesFIFO(tx, product_id, quantity);
+        else await consumeActiveBatchesFIFO(tx, product_id, quantity);
+      } else if (stockType === "new") {
+        await createReserveStockBatch(tx, {
+          productId: product_id,
+          purchaseOrderItemId: null,
+          quantity,
+          basePrice: Number(product.base_price),
+          sellingPrice: Number(product.selling_price),
+        });
+      } else {
+        await createActiveStockBatch(tx, {
+          productId: product_id,
+          quantity,
+          basePrice: Number(product.base_price),
+          sellingPrice: Number(product.selling_price),
+        });
+      }
 
       const updatedProduct = await tx.product.findUniqueOrThrow({ where: { product_id } });
       const tierLabel = stockType === "new" ? "New Stocks" : "Old Stocks";
@@ -109,6 +129,9 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         { error: `Adjustment would take ${error.message.replace("Insufficient stock for ", "")} below zero stock` },
         { status: 409 },
       );
+    }
+    if (error instanceof FifoStockError) {
+      return NextResponse.json({ error: error.message }, { status: 409 });
     }
     console.error("Stock adjustment failed:", error);
     return NextResponse.json(

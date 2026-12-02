@@ -16,6 +16,8 @@ import {
   type LineStatus,
 } from "@/lib/receiving";
 import { rejectMutationAfterXReport } from "@/lib/shiftMutationGuard";
+import { calculateSellingPrice } from "@/lib/calc";
+import { createReserveStockBatch, FifoStockError, reversePurchaseOrderReserveBatches } from "@/lib/stockBatches";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -216,13 +218,13 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
           where: { product_id: line.product_id },
         });
         const tiers = stockTierQuantities(currentStock);
-        const removedFromNew = delta < 0 ? Math.min(tiers.newStock, -delta) : 0;
-        const nextTiers = delta > 0
-          ? { newStock: tiers.newStock + delta, oldStock: tiers.oldStock }
-          : {
-              newStock: tiers.newStock - removedFromNew,
-              oldStock: tiers.oldStock - (-delta - removedFromNew),
-            };
+        if (delta < 0) {
+          if (tiers.newStock < -delta) {
+            throw new FifoStockError("This receipt has already been transferred out of Reserve Stock and cannot be reduced. Reverse the transfer first.");
+          }
+          await reversePurchaseOrderReserveBatches(tx, line.id, -delta);
+        }
+        const nextTiers = { newStock: tiers.newStock + delta, oldStock: tiers.oldStock };
         if (currentStock.stock_qty + delta < 0) {
           throw new InsufficientStockError(line.product.name);
         }
@@ -240,6 +242,16 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         });
         if (stockUpdate.count === 0) {
           throw new InsufficientStockError(line.product.name);
+        }
+        if (delta > 0) {
+          await createReserveStockBatch(tx, {
+            productId: line.product_id,
+            purchaseOrderItemId: line.id,
+            quantity: delta,
+            basePrice: unitCost,
+            sellingPrice: calculateSellingPrice(unitCost, Number(currentStock.margin_pct)),
+            receivedAt: new Date(),
+          });
         }
 
         await tx.inventoryLog.create({
@@ -277,13 +289,6 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
           warehouse_location_id: warehouseLocationId ?? priorLocationId,
         },
       });
-      if (requestedQty > 0) {
-        await tx.product.update({
-          where: { product_id: line.product_id },
-          data: { base_price: unitCost },
-        });
-      }
-
       const discrepancy = [
         missing_qty ? `${missing_qty} missing` : null,
         damaged_qty ? `${damaged_qty} damaged` : null,
@@ -327,6 +332,9 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }
     if (error instanceof InactiveWarehouseLocationError) {
+      return NextResponse.json({ error: error.message }, { status: 409 });
+    }
+    if (error instanceof FifoStockError) {
       return NextResponse.json({ error: error.message }, { status: 409 });
     }
     console.error("RECEIVE_PURCHASE_ORDER_ERROR:", error);
