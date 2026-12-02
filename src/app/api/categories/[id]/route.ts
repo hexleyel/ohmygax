@@ -3,6 +3,8 @@ import db from "@/lib/db";
 import { AuthError, requireAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
 import { serialize } from "@/lib/serialize";
+import { isValidCategoryPrefix, normalizeCategoryPrefix } from "@/lib/category-prefix";
+import { applyCategoryProductPrefix } from "@/lib/reference";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -27,6 +29,16 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: "Category name is required." }, { status: 400 });
     }
     const nextName = body.name !== undefined ? body.name.trim() : existing.name;
+    const nextPrefixCode = body.prefixCode !== undefined
+      ? normalizeCategoryPrefix(body.prefixCode)
+      : existing.prefixCode;
+    if (!nextPrefixCode) return NextResponse.json({ error: "Prefix code is required." }, { status: 400 });
+    if (!isValidCategoryPrefix(nextPrefixCode)) return NextResponse.json({ error: "Prefix code must contain 1–10 uppercase letters or numbers." }, { status: 400 });
+    const prefixConflict = await db.category.findFirst({
+      where: { prefixCode: nextPrefixCode, category_id: { not: category_id } },
+      select: { name: true },
+    });
+    if (prefixConflict) return NextResponse.json({ error: `Prefix code "${nextPrefixCode}" is already used by ${prefixConflict.name}.` }, { status: 409 });
     const nameConflict = await db.category.findFirst({
       where: {
         name: nextName,
@@ -59,24 +71,69 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
 
     // The code is what products store, so renaming the label is safe but
     // re-keying it is not — the code stays fixed for the life of the row.
-    const updated = await db.category.update({
-      where: { category_id },
-      data: {
-        name: nextName,
-        status: nextStatus,
-      },
-    });
+    const prefixChanged = existing.prefixCode !== nextPrefixCode;
+    const shouldSyncProducts = body.prefixCode !== undefined;
+    const result = await db.$transaction(async (tx) => {
+      const categoryProducts = shouldSyncProducts
+        ? await tx.product.findMany({
+            where: { category: existing.code },
+            select: { product_id: true, sku: true },
+          })
+        : [];
+      const replacements = categoryProducts.map((product) => ({
+        product_id: product.product_id,
+        newSku: applyCategoryProductPrefix(nextPrefixCode, product.sku, product.product_id),
+      })).filter((product, index) => product.newSku !== categoryProducts[index].sku);
 
-    await writeAuditLog(db, {
-      user: session,
-      action: nextStatus === "archived"
+      const replacementCodes = new Set<string>();
+      for (const product of replacements) {
+        if (replacementCodes.has(product.newSku)) return { conflict: product.newSku };
+        replacementCodes.add(product.newSku);
+      }
+
+      if (replacements.length) {
+        const conflicts = await tx.product.findMany({
+          where: { sku: { in: replacements.map((product) => product.newSku) } },
+          select: { sku: true },
+        });
+        if (conflicts.length) return { conflict: conflicts[0].sku };
+      }
+
+      const updated = await tx.category.update({
+        where: { category_id },
+        data: { name: nextName, prefixCode: nextPrefixCode, status: nextStatus },
+      });
+      for (const product of replacements) {
+        await tx.product.update({
+          where: { product_id: product.product_id },
+          data: { sku: product.newSku },
+        });
+      }
+
+      const action = nextStatus === "archived"
         ? "CATEGORY_ARCHIVE"
         : nextStatus === "active" && existing.status === "archived"
           ? "CATEGORY_RESTORE"
-          : "CATEGORY_UPDATE",
-      module: "File Maintenance",
-      details: `Updated category ${updated.name}`,
+          : "CATEGORY_UPDATE";
+      const prefixAudit = prefixChanged || replacements.length > 0
+        ? `; prefix ${existing.prefixCode} → ${nextPrefixCode}, updated ${replacements.length} product code(s)`
+        : "";
+      await writeAuditLog(tx, {
+        user: session,
+        action,
+        module: "File Maintenance",
+        details: `Updated category ${updated.name}${prefixAudit}`,
+      });
+      return { updated };
     });
+
+    if ("conflict" in result) {
+      return NextResponse.json(
+        { success: false, error: `Cannot change prefix: product code "${result.conflict}" is already in use.` },
+        { status: 409 },
+      );
+    }
+    const updated = result.updated;
 
     return NextResponse.json({
       success: true,
@@ -94,10 +151,15 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
       typeof error === "object" && error !== null && "code" in error
         ? String(error.code)
         : undefined;
+    const errorTarget = typeof error === "object" && error !== null && "meta" in error
+      ? JSON.stringify((error as { meta?: unknown }).meta ?? "")
+      : "";
     const message = prismaCode === "P2025"
       ? "Category no longer exists. Refresh the list and try again."
       : prismaCode === "P2002"
-        ? "A category with this name or code already exists."
+        ? errorTarget.includes("sku")
+          ? "A product code generated by this prefix is already in use. No category or product codes were changed."
+          : "A category with this name, prefix, or code already exists."
         : "Failed to update category. Please check the values and try again.";
     const detail = error instanceof Error ? error.message : String(error);
     return NextResponse.json(

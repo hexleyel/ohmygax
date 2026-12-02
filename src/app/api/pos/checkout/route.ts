@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import db from "@/lib/db";
-import { AuthError, requireAuth } from "@/lib/auth";
+import { AuthError, requireAuth, verifyPosOverrideToken, type PosOverrideAuthorization } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
 import { calculateCartTotals, type CartLine } from "@/lib/calc";
 import { InsufficientStockError } from "@/lib/errors";
@@ -11,34 +11,68 @@ import { loadSettings } from "@/lib/settings";
 import { serialize } from "@/lib/serialize";
 import { cylinderCategoryCodes } from "@/lib/categories";
 import { isCylinderProduct } from "@/lib/productCategories";
+import { getActiveCashSession, isCashierLockedForToday } from "@/lib/cashierShift";
 
 type CartItem = {
   product_id: number;
   quantity: number;
+  unit_price?: number;
+  quantity_override_token?: string;
+  unit_price_override_token?: string;
   without_cylinder_qty?: number;
   returned_cylinder_qty?: number;
 };
 
+class PosOverrideRejectedError extends Error {}
+
 export async function POST(req: NextRequest) {
   try {
     const session = requireAuth(req);
-    const body = await req.json();
+    if (session.role === "cashier" && await isCashierLockedForToday(session.user_id)) {
+      return NextResponse.json({ error: "Your shift has ended for today. Checkout is locked until tomorrow." }, { status: 403 });
+    }
+    const openSession = await getActiveCashSession(session.user_id);
+    if (!openSession) {
+      return NextResponse.json({ error: "No active cash shift. Open a shift in Cash Management before checkout." }, { status: 403 });
+    }
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return NextResponse.json({ error: "Checkout request must contain a valid JSON object." }, { status: 400 });
+    }
     const items: CartItem[] = Array.isArray(body.items) ? body.items : [];
-    const paymentMethod: string = body.payment_method === "gcash" ? "gcash" : "cash";
-    const seniorDiscount = Boolean(body.senior_discount);
+    if (body.payment_method !== "cash" && body.payment_method !== "gcash") {
+      return NextResponse.json({ error: "Choose Cash or GCash as the payment method." }, { status: 400 });
+    }
+    const paymentMethod: string = body.payment_method;
+    const submittedDiscountIds = body.discount_ids === undefined
+      ? body.discount_id == null || body.discount_id === "" ? [] : [body.discount_id]
+      : body.discount_ids;
+    if (!Array.isArray(submittedDiscountIds)) return NextResponse.json({ error: "Discounts must be submitted as a list." }, { status: 400 });
+    const selectedDiscountIds = submittedDiscountIds.map(Number);
+    if (selectedDiscountIds.some((id) => !Number.isInteger(id) || id <= 0) || new Set(selectedDiscountIds).size !== selectedDiscountIds.length) {
+      return NextResponse.json({ error: "Select each valid discount only once." }, { status: 400 });
+    }
     const cashReceived = body.cash_received !== undefined ? Number(body.cash_received) : null;
+
+    if (paymentMethod === "cash" && (cashReceived === null || !Number.isFinite(cashReceived) || cashReceived < 0)) {
+      return NextResponse.json({ error: "Enter a valid cash received amount." }, { status: 400 });
+    }
 
     if (items.length === 0) {
       return NextResponse.json({ error: "Cart is empty" }, { status: 400 });
     }
 
     for (const item of items) {
-      if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
+      if (!Number.isInteger(Number(item.product_id)) || Number(item.product_id) <= 0 || !Number.isInteger(item.quantity) || item.quantity <= 0 || item.quantity > 2_147_483_647) {
         return NextResponse.json(
-          { error: `Invalid quantity for product ${item.product_id}` },
+          { error: `Invalid item details for product ${item.product_id}` },
           { status: 400 },
         );
       }
+    }
+
+    if (new Set(items.map((item) => Number(item.product_id))).size !== items.length) {
+      return NextResponse.json({ error: "Each product can only appear once in the order." }, { status: 400 });
     }
 
     const productIds = items.map((i) => Number(i.product_id));
@@ -46,6 +80,40 @@ export async function POST(req: NextRequest) {
       where: { product_id: { in: productIds }, status: "active" },
     });
     const productMap = new Map(products.map((p) => [p.product_id, p]));
+    const overrideAuthorizations = new Map<number, { quantity?: PosOverrideAuthorization; unitPrice?: PosOverrideAuthorization }>();
+    const overrideTokensToConsume = new Set<string>();
+    const effectiveUnitPrices = new Map<number, number>();
+    const authorizationTokens = items.flatMap((item) => [item.quantity_override_token, item.unit_price_override_token].filter((token): token is string => typeof token === "string" && token.length > 0));
+    let pinOwnerId: number | null = null;
+    if (authorizationTokens.length) {
+      const ownerSetting = await db.settings.findUnique({ where: { key: "admin_void_pin_user_id" } });
+      pinOwnerId = Number(ownerSetting?.value);
+      if (!Number.isInteger(pinOwnerId) || pinOwnerId <= 0) {
+        return NextResponse.json({ error: "The configured Administrator PIN is no longer available. Ask an Administrator to configure it again." }, { status: 403 });
+      }
+      const activePinOwner = await db.user.findFirst({ where: { user_id: pinOwnerId, role: "admin", status: "active" }, select: { user_id: true } });
+      if (!activePinOwner) {
+        return NextResponse.json({ error: "The configured PIN is not associated with an active Administrator." }, { status: 403 });
+      }
+    }
+
+    function readAuthorization(token: unknown, item: CartItem, overrideType: "quantity" | "unit_price", expectedValue: number) {
+      if (typeof token !== "string" || !token) return null;
+      const authorization = verifyPosOverrideToken(token);
+      const valueMatches = overrideType === "quantity"
+        ? authorization?.quantity === expectedValue
+        : authorization?.unit_price !== undefined && Math.round(authorization.unit_price * 100) === Math.round(expectedValue * 100);
+      if (
+        !authorization ||
+        authorization.user_id !== session.user_id ||
+        authorization.admin_id !== pinOwnerId ||
+        authorization.product_id !== Number(item.product_id) ||
+        authorization.override_type !== overrideType ||
+        !valueMatches
+      ) return null;
+      overrideTokensToConsume.add(token);
+      return authorization;
+    }
 
     for (const item of items) {
       const product = productMap.get(Number(item.product_id));
@@ -61,16 +129,52 @@ export async function POST(req: NextRequest) {
           { status: 400 },
         );
       }
+      const catalogPrice = Number(product.selling_price);
+      const submittedPrice = item.unit_price === undefined ? catalogPrice : Number(item.unit_price);
+      if (!Number.isFinite(submittedPrice) || submittedPrice <= 0 || submittedPrice > 9_999_999_999.99 || Math.abs(submittedPrice - Math.round(submittedPrice * 100) / 100) > 1e-8) {
+        return NextResponse.json({ error: `Invalid unit price for ${product.name}.` }, { status: 400 });
+      }
+      const priceDiffers = Math.round(submittedPrice * 100) !== Math.round(catalogPrice * 100);
+      const priceAuthorization = item.unit_price_override_token
+        ? readAuthorization(item.unit_price_override_token, item, "unit_price", submittedPrice)
+        : null;
+      if (item.unit_price_override_token && !priceAuthorization) {
+        return NextResponse.json({ error: `The Administrator price authorization for ${product.name} is invalid or expired.` }, { status: 403 });
+      }
+      if (priceDiffers && !priceAuthorization) {
+        return NextResponse.json({ error: `An Administrator PIN is required to change the unit price for ${product.name}.` }, { status: 403 });
+      }
+      effectiveUnitPrices.set(product.product_id, submittedPrice);
+
       const availableOldStock = stockTierQuantities(product).oldStock;
-      if (availableOldStock < item.quantity) {
+      const quantityAuthorization = item.quantity_override_token
+        ? readAuthorization(item.quantity_override_token, item, "quantity", item.quantity)
+        : null;
+      if (item.quantity_override_token && !quantityAuthorization) {
+        return NextResponse.json({ error: `The Administrator quantity authorization for ${product.name} is invalid or expired.` }, { status: 403 });
+      }
+      if (availableOldStock < item.quantity && !quantityAuthorization) {
         return NextResponse.json(
           { error: `Insufficient Old Stocks for ${product.name}. Transfer New Stocks to Old Stocks before checkout.` },
           { status: 400 },
         );
       }
+      overrideAuthorizations.set(product.product_id, {
+        ...(quantityAuthorization ? { quantity: quantityAuthorization } : {}),
+        ...(priceAuthorization ? { unitPrice: priceAuthorization } : {}),
+      });
     }
 
-    const [settings, cylinderCodes] = await Promise.all([loadSettings(), cylinderCategoryCodes()]);
+    const [settings, cylinderCodes, selectedDiscounts] = await Promise.all([
+      loadSettings(),
+      cylinderCategoryCodes(),
+      selectedDiscountIds.length ? db.discount.findMany({ where: { discount_id: { in: selectedDiscountIds }, status: "ACTIVE" } }) : Promise.resolve([]),
+    ]);
+    if (selectedDiscounts.length !== selectedDiscountIds.length) {
+      return NextResponse.json({ error: "A selected discount is no longer active. Refresh the discount list and try again." }, { status: 400 });
+    }
+    const selectedDiscountById = new Map(selectedDiscounts.map((discount) => [discount.discount_id, discount]));
+    const orderedDiscounts = selectedDiscountIds.map((id) => selectedDiscountById.get(id)!);
 
     for (const item of items) {
       const returnedQty = Number(item.returned_cylinder_qty ?? 0);
@@ -84,19 +188,26 @@ export async function POST(req: NextRequest) {
       const product = productMap.get(Number(item.product_id))!;
       return {
         quantity: item.quantity,
-        unitPrice: Number(product.selling_price),
+        unitPrice: effectiveUnitPrices.get(product.product_id) ?? Number(product.selling_price),
         returnedCylinderQty: Number(item.returned_cylinder_qty ?? 0),
-        bulkDiscountEligible: isCylinderProduct(product, cylinderCodes),
+        cylinderEligible: isCylinderProduct(product, cylinderCodes),
       };
     });
+    if (orderedDiscounts.length > 0 && !lines.some((line) => line.cylinderEligible)) {
+      return NextResponse.json({ error: "Discounts apply to LPG items only." }, { status: 400 });
+    }
 
     const totals = calculateCartTotals(lines, {
       vatRate: settings.vatRate,
       cylinderFee: settings.cylinderFee,
-      bulkDiscountThreshold: settings.bulkDiscountThreshold,
-      bulkDiscountRate: settings.bulkDiscountRate,
-      seniorDiscountRate: settings.seniorDiscountRate,
-      seniorDiscount,
+      catalogDiscounts: orderedDiscounts.map((discount) => ({
+        discount_id: discount.discount_id,
+        code: discount.code,
+        name: discount.name,
+        type: discount.type as "PERCENTAGE" | "FIXED",
+        value: Number(discount.value),
+        threshold_units: discount.threshold_units,
+      })),
     });
 
     const changeAmount =
@@ -148,19 +259,27 @@ export async function POST(req: NextRequest) {
     // X/Z reports can report on exactly that session.
     // A shift MUST be open — reject the sale if none exists so that no
     // transaction ever lands with a null session_id and goes unaccounted.
-    const openSession = await db.cashSession.findFirst({
-      where: { user_id: session.user_id, status: "open" },
-      orderBy: { opened_at: "desc" },
-    });
-
-    if (!openSession) {
-      return NextResponse.json(
-        { error: "No open shift found. Please open a cash session before processing a sale." },
-        { status: 400 },
-      );
-    }
-
     const result = await db.$transaction(async (tx) => {
+      const currentSession = await tx.cashSession.findFirst({
+        where: { session_id: openSession.session_id, user_id: session.user_id, status: "open" },
+      });
+      if (!currentSession) throw new Error("The active shift has ended. Checkout is locked until a new shift is available.");
+
+      for (const token of overrideTokensToConsume) {
+        const authorization = verifyPosOverrideToken(token);
+        if (!authorization) throw new PosOverrideRejectedError("An Administrator override authorization is invalid or expired.");
+        try {
+          await tx.settings.create({
+            data: {
+              key: `pos_override_used_${authorization.nonce}`,
+              value: JSON.stringify({ expiresAt: Date.now() + 10 * 60_000 }),
+            },
+          });
+        } catch {
+          throw new PosOverrideRejectedError("This Administrator override has already been used. Authorize it again.");
+        }
+      }
+
       const transaction = await tx.transaction.create({
         data: {
           user_id: session.user_id,
@@ -175,8 +294,19 @@ export async function POST(req: NextRequest) {
           gcash_reference: gcashReference,
           gcash_mobile: gcashMobile,
           session_id: openSession.session_id,
+          discount_id: orderedDiscounts[0]?.discount_id ?? null,
         },
       });
+
+      if (orderedDiscounts.length) {
+        for (const discount of orderedDiscounts) {
+          const amount = totals.appliedDiscounts.find((line) => line.discount_id === discount.discount_id)?.amount ?? 0;
+          await tx.$executeRaw`
+            INSERT INTO transaction_discounts (transaction_id, discount_id, amount)
+            VALUES (${transaction.transaction_id}, ${discount.discount_id}, ${amount})
+          `;
+        }
+      }
 
       // Receipt number is derived from the transaction id, so it is unique
       // and sequential without needing a separate counter.
@@ -192,7 +322,7 @@ export async function POST(req: NextRequest) {
 
       for (const item of items) {
         const product = productMap.get(Number(item.product_id))!;
-        const price = Number(product.selling_price);
+        const price = effectiveUnitPrices.get(product.product_id) ?? Number(product.selling_price);
         const lineSubtotal = Number((price * item.quantity).toFixed(2));
 
         const isCylinder = isCylinderProduct(product, cylinderCodes);
@@ -219,8 +349,28 @@ export async function POST(req: NextRequest) {
         const currentStock = await tx.product.findUniqueOrThrow({
           where: { product_id: product.product_id },
         });
+        const priceAuthorization = overrideAuthorizations.get(product.product_id)?.unitPrice;
+        if (priceAuthorization && Math.round(price * 100) !== Math.round(Number(currentStock.selling_price) * 100)) {
+          await tx.priceHistory.create({
+            data: {
+              product_id: product.product_id,
+              changed_by_id: session.user_id,
+              changed_by_role: session.role,
+              authorized_by_id: priceAuthorization.admin_id,
+              source: "POS Override",
+              context: `Transaction #${transaction.transaction_id}`,
+              previous_base_price: currentStock.base_price,
+              new_base_price: currentStock.base_price,
+              previous_margin_pct: currentStock.margin_pct,
+              new_margin_pct: currentStock.margin_pct,
+              previous_selling_price: currentStock.selling_price,
+              new_selling_price: price,
+            },
+          });
+        }
         const tiers = stockTierQuantities(currentStock);
-        if (tiers.oldStock < item.quantity) {
+        const quantityAuthorization = overrideAuthorizations.get(product.product_id)?.quantity;
+        if (tiers.oldStock < item.quantity && !quantityAuthorization) {
           throw new InsufficientStockError(product.name);
         }
         const nextTiers = {
@@ -281,12 +431,35 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      const overrideDetails = items.flatMap((item) => {
+        const product = productMap.get(Number(item.product_id))!;
+        const authorization = overrideAuthorizations.get(product.product_id);
+        const descriptions: string[] = [];
+        if (authorization?.quantity) {
+          descriptions.push(`quantity ${item.quantity}, available old stock ${stockTierQuantities(product).oldStock}, admin ID ${authorization.quantity.admin_id}`);
+        }
+        const unitPrice = effectiveUnitPrices.get(product.product_id) ?? Number(product.selling_price);
+        if (authorization?.unitPrice && Math.round(unitPrice * 100) !== Math.round(Number(product.selling_price) * 100)) {
+          descriptions.push(`unit price ${Number(product.selling_price).toFixed(2)} to ${unitPrice.toFixed(2)}, admin ID ${authorization.unitPrice.admin_id}`);
+        }
+        return descriptions.length ? [`${product.name} (${product.sku}): ${descriptions.join(", ")}`] : [];
+      });
+
       await writeAuditLog(tx, {
         user: session,
         action: "SALE",
         module: "Point of Sale",
-        details: `Transaction #${transaction.transaction_id} — ₱${totals.total.toFixed(2)} via ${paymentMethod.toUpperCase()}`,
+        details: `Transaction #${transaction.transaction_id} — ₱${totals.total.toFixed(2)} via ${paymentMethod.toUpperCase()}${totals.appliedDiscounts.length ? `; discounts ${totals.appliedDiscounts.map((discount) => `${discount.code} (${discount.amount.toFixed(2)})`).join(", ")}` : ""}`,
       });
+
+      if (overrideDetails.length) {
+        await writeAuditLog(tx, {
+          user: session,
+          action: "POS_ADMIN_OVERRIDE_APPLIED",
+          module: "Point of Sale",
+          details: `Transaction #${transaction.transaction_id}; ${overrideDetails.join("; ")}`,
+        });
+      }
 
       return transaction;
     });
@@ -306,6 +479,13 @@ export async function POST(req: NextRequest) {
     if (error instanceof InsufficientStockError) {
       return NextResponse.json({ error: error.message }, { status: 409 });
     }
-    throw error;
+    if (error instanceof PosOverrideRejectedError) {
+      return NextResponse.json({ error: error.message }, { status: 403 });
+    }
+    console.error("POS_CHECKOUT_ERROR:", error);
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : String(error) || "An unexpected checkout error occurred." },
+      { status: 500 },
+    );
   }
 }

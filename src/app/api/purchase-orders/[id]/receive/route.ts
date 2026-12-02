@@ -15,6 +15,7 @@ import {
   validateReceipt,
   type LineStatus,
 } from "@/lib/receiving";
+import { rejectMutationAfterXReport } from "@/lib/shiftMutationGuard";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -33,11 +34,17 @@ class InactiveWarehouseLocationError extends Error {}
  * double-counts.
  */
 export async function POST(req: NextRequest, { params }: RouteParams) {
-  const { id } = await params;
   try {
+    const { id } = await params;
     const session = requireAuth(req, "admin");
+    const lockResponse = await rejectMutationAfterXReport(session.user_id);
+    if (lockResponse) return lockResponse;
     const po_id = Number(id);
-    const body = await req.json();
+    if (!Number.isInteger(po_id) || po_id < 1) return NextResponse.json({ error: "Invalid purchase order." }, { status: 400 });
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return NextResponse.json({ error: "Receipt request must contain a JSON object." }, { status: 400 });
+    }
 
     const submittedLines = Array.isArray(body.items) ? body.items : [body];
     const batchMode = Array.isArray(body.items);
@@ -94,14 +101,14 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     }
 
     const lineIds = new Set<number>();
-    const receipts: { line: (typeof order.items)[number]; status: LineStatus; note: string; location?: string; missing_qty: number; damaged_qty: number; excess_qty: number; requestedQty: number }[] = [];
+    const receipts: { line: (typeof order.items)[number]; status: LineStatus; note: string; location?: string; missing_qty: number; damaged_qty: number; excess_qty: number; requestedQty: number; unitCost: number }[] = [];
     for (const submitted of submittedLines) {
       if (!submitted || typeof submitted !== "object") return NextResponse.json({ error: "Each receipt line must be an object." }, { status: 400 });
       const item_id = Number(submitted.item_id);
       const line = order.items.find((item) => item.id === item_id);
       if (!line || lineIds.has(item_id)) return NextResponse.json({ error: "A submitted line is invalid or duplicated." }, { status: 400 });
       lineIds.add(item_id);
-      const status = String(submitted.status ?? "complete") as LineStatus;
+      const submittedStatus = String(submitted.status ?? "complete") as LineStatus;
       const note = String(submitted.note ?? "").trim();
       const locationValue = typeof submitted.location === "string" ? submitted.location.trim().toUpperCase() : "";
       const assignedLocation = realBinLocation(line.product.location, line.warehouseLocation?.code, priorLocationByProduct.get(line.product_id)) ?? "";
@@ -110,21 +117,26 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       }
       const location = assignedLocation || locationValue || undefined;
       const actualQty = submitted.received_qty === undefined || submitted.received_qty === null
-        ? status === "complete" ? line.quantity : 0
+        ? submittedStatus === "complete" ? line.quantity : 0
         : Number(submitted.received_qty);
       const requestedQty = batchMode ? line.received_qty + actualQty : actualQty;
+      const status: LineStatus = line.quantity > 0 && requestedQty >= line.quantity ? "complete" : "back-order";
+      const unitCost = submitted.unit_cost === undefined ? Number(line.unit_cost) : Number(submitted.unit_cost);
       const missing_qty = batchMode ? Math.max(0, line.quantity - requestedQty) : Number(submitted.missing_qty ?? 0);
       const damaged_qty = batchMode ? line.damaged_qty + Number(submitted.damaged_qty ?? 0) : Number(submitted.damaged_qty ?? 0);
       const excess_qty = batchMode ? Math.max(0, requestedQty - line.quantity) : Number(submitted.excess_qty ?? 0);
-      if (!isLineStatus(status)) return NextResponse.json({ error: `Unknown receive status for ${line.product.name}.` }, { status: 400 });
+      if (!isLineStatus(status)) return NextResponse.json({ error: `Could not derive receive status for ${line.product.name}.` }, { status: 400 });
       if (location !== undefined && location.length > 80) return NextResponse.json({ error: "Storage location must be 80 characters or fewer." }, { status: 400 });
       if (location && !isBinLocation(location)) return NextResponse.json({ error: BIN_LOCATION_HINT }, { status: 400 });
       if (actualQty > 0 && !location) return NextResponse.json({ error: `Choose a storage location for ${line.product.name}.` }, { status: 400 });
       if (!Number.isFinite(actualQty) || actualQty < 0) return NextResponse.json({ error: "Received quantity must be zero or more." }, { status: 400 });
+      if (!Number.isFinite(unitCost) || unitCost < 0) {
+        return NextResponse.json({ error: `Enter a valid unit cost for ${line.product.name}.` }, { status: 400 });
+      }
       const problem = validateReceipt({ orderedQty: line.quantity, receivedQty: requestedQty, missingQty: missing_qty, damagedQty: damaged_qty, excessQty: excess_qty, status, note });
       if (problem) return NextResponse.json({ error: `${line.product.name}: ${problem}` }, { status: 400 });
       if (status === "complete" && requestedQty < line.quantity) return NextResponse.json({ error: `${line.product.name}: choose Back Order while any ordered quantity remains outstanding.` }, { status: 400 });
-      receipts.push({ line, status, note, location, missing_qty, damaged_qty, excess_qty, requestedQty });
+      receipts.push({ line, status, note, location, missing_qty, damaged_qty, excess_qty, requestedQty, unitCost });
     }
     if (batchMode) {
       const receivableIds = order.items
@@ -137,7 +149,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
 
     const updated = await db.$transaction(async (tx) => {
       for (const receipt of receipts) {
-      const { line, status, note, location, missing_qty, damaged_qty, excess_qty, requestedQty } = receipt;
+      const { line, status, note, location, missing_qty, damaged_qty, excess_qty, requestedQty, unitCost } = receipt;
       const delta = stockDelta(
         { receivedQty: requestedQty, damagedQty: damaged_qty },
         { receivedQty: line.received_qty, damagedQty: line.damaged_qty },
@@ -255,6 +267,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         where: { id: line.id },
         data: {
           received_qty: requestedQty,
+          unit_cost: unitCost,
           missing_qty,
           damaged_qty,
           excess_qty,
@@ -264,6 +277,12 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
           warehouse_location_id: warehouseLocationId ?? priorLocationId,
         },
       });
+      if (requestedQty > 0) {
+        await tx.product.update({
+          where: { product_id: line.product_id },
+          data: { base_price: unitCost },
+        });
+      }
 
       const discrepancy = [
         missing_qty ? `${missing_qty} missing` : null,
@@ -286,11 +305,12 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
 
       // Derive the order status only after every submitted line has been saved.
       const lines = await tx.purchaseOrderItem.findMany({ where: { po_id } });
+      const totalAmount = lines.reduce((sum, item) => sum + Number(item.quantity) * Number(item.unit_cost), 0);
       const orderStatus = deriveOrderStatus(lines);
       const allComplete = orderStatus === "received";
       const result = await tx.purchaseOrder.update({
         where: { po_id },
-        data: { status: orderStatus, received_at: allComplete ? new Date() : null },
+        data: { status: orderStatus, total_amount: totalAmount, received_at: allComplete ? new Date() : null },
         include: {
           supplier: true,
           items: { include: { product: true } },
@@ -309,6 +329,11 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     if (error instanceof InactiveWarehouseLocationError) {
       return NextResponse.json({ error: error.message }, { status: 409 });
     }
-    throw error;
+    console.error("RECEIVE_PURCHASE_ORDER_ERROR:", error);
+    const message = error instanceof Error ? error.message : String(error);
+    return NextResponse.json(
+      { error: message || "An unknown error occurred while saving the receipt." },
+      { status: error instanceof InsufficientStockError ? 409 : 500 },
+    );
   }
 }

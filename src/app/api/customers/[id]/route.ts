@@ -4,6 +4,7 @@ import { AuthError, requireAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
 import { serialize } from "@/lib/serialize";
 import { isValidContactNumber } from "@/lib/validation";
+import { rejectMutationAfterXReport } from "@/lib/shiftMutationGuard";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -29,6 +30,8 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
   const { id } = await params;
   try {
     const session = requireAuth(req);
+    const lockResponse = await rejectMutationAfterXReport(session.user_id);
+    if (lockResponse) return lockResponse;
     const body = await req.json();
     if (!isValidContactNumber(body.phone)) {
       return NextResponse.json({ error: "Contact number must contain 7 to 11 digits." }, { status: 400 });
@@ -72,6 +75,8 @@ export async function DELETE(req: NextRequest, { params }: RouteParams) {
   const { id } = await params;
   try {
     const session = requireAuth(req);
+    const lockResponse = await rejectMutationAfterXReport(session.user_id);
+    if (lockResponse) return lockResponse;
     const customer_id = Number(id);
 
     const customer = await db.customer.findUnique({

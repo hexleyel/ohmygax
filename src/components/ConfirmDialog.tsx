@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 
 type ConfirmDialogProps = {
   open: boolean;
@@ -31,10 +31,19 @@ export default function ConfirmDialog({
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
+  useEffect(() => {
+    if (!open || busy) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") onCancel();
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [open, busy, onCancel]);
+
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/40 p-4">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/40 p-4" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onCancel(); }}>
       <div
         role="dialog"
         aria-modal="true"
@@ -62,6 +71,7 @@ export default function ConfirmDialog({
         <div className="mt-6 flex gap-3">
           <button
             type="button"
+            autoFocus
             onClick={onConfirm}
             disabled={busy || confirmDisabled}
             className={`min-h-12 flex-1 rounded-lg px-5 py-3 text-base font-bold text-white transition disabled:opacity-60 ${

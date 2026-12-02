@@ -6,15 +6,8 @@ import { useSession } from "@/context/SessionContext";
 import { getSettings, updateSettings } from "@/utils/api-services/settingsService";
 import { DEFAULT_SETTINGS } from "@/lib/defaultSettings";
 import ConfirmDialog from "@/components/ConfirmDialog";
-import Pagination, { clampPage, pageSlice } from "@/components/Pagination";
-import {
-  changeOwnPassword,
-  createUser,
-  listUsers,
-  resetUserPassword,
-  updateUserStatus,
-  deleteUnusedUser,
-} from "@/utils/api-services/userService";
+import { changeOwnPassword } from "@/utils/api-services/userService";
+import { formatDateMDY, formatDateTimeMDY } from "@/lib/format";
 
 function SettingsPageInner() {
   const { user, refresh } = useSession();
@@ -30,24 +23,6 @@ function SettingsPageInner() {
   const [pwConfirmOpen, setPwConfirmOpen] = useState(false);
   const [pwBusy, setPwBusy] = useState(false);
 
-  const [users, setUsers] = useState<any[]>([]);
-  const [userFilter, setUserFilter] = useState<"all" | "active" | "inactive">("all");
-  const [userStatusTarget, setUserStatusTarget] = useState<any | null>(null);
-  const [userStatusAction, setUserStatusAction] = useState<"active" | "inactive">("inactive");
-  const [adminPasswordPromptOpen, setAdminPasswordPromptOpen] = useState(false);
-  const [adminPassword, setAdminPassword] = useState("");
-  const [showAdminPassword, setShowAdminPassword] = useState(false);
-  const [userStatusBusy, setUserStatusBusy] = useState(false);
-  const [userStatusError, setUserStatusError] = useState("");
-  const [userStatusSuccess, setUserStatusSuccess] = useState("");
-  const [deleteUserTarget, setDeleteUserTarget] = useState<any | null>(null);
-  const [deleteUserBusy, setDeleteUserBusy] = useState(false);
-  const [deleteUserError, setDeleteUserError] = useState("");
-  const [userPage, setUserPage] = useState(1);
-  const [showAddUser, setShowAddUser] = useState(false);
-  const [newUser, setNewUser] = useState({ username: "", full_name: "", role: "cashier" });
-  const [addUserError, setAddUserError] = useState("");
-  const [generatedPassword, setGeneratedPassword] = useState<{ username: string; password: string } | null>(null);
 
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupMessage, setBackupMessage] = useState("");
@@ -109,12 +84,6 @@ function SettingsPageInner() {
       } catch {
         setVoidPinConfigured(false);
       }
-      try {
-        setUsers(await listUsers());
-      } catch (error) {
-        console.error("Unable to load users.", error);
-        setUsers([]);
-      }
     }
   }
 
@@ -125,8 +94,8 @@ function SettingsPageInner() {
 
   useEffect(() => {
     const now = new Date();
-    setDisplayDateTime(now.toLocaleString());
-    setDisplayBuildDate(now.toLocaleDateString());
+    setDisplayDateTime(formatDateTimeMDY(now));
+    setDisplayBuildDate(formatDateMDY(now));
   }, []);
 
   async function handleChangePassword(e: React.FormEvent) {
@@ -145,6 +114,10 @@ function SettingsPageInner() {
       setPwError("New passwords do not match");
       return;
     }
+    if (forcePasswordChange) {
+      await confirmPasswordChange();
+      return;
+    }
     setPwConfirmOpen(true);
   }
 
@@ -160,7 +133,8 @@ function SettingsPageInner() {
       setPwConfirmOpen(false);
       await refresh();
       if (forcePasswordChange) {
-        router.push("/dashboard");
+        router.refresh();
+        router.replace(user?.role === "cashier" ? "/transactions/cash-management" : "/dashboard");
       }
     } catch (err) {
       setPwError(err instanceof Error ? err.message : "Failed to change password");
@@ -196,78 +170,6 @@ function SettingsPageInner() {
     }
   }
 
-  function closeAddUser() {
-    setShowAddUser(false);
-    setNewUser({ username: "", full_name: "", role: "cashier" });
-    setAddUserError("");
-    setGeneratedPassword(null);
-  }
-
-  async function handleAddUser(e: React.FormEvent) {
-    e.preventDefault();
-    setAddUserError("");
-    if (!newUser.full_name.trim() || !newUser.username.trim()) {
-      setAddUserError("Enter both a full name and username.");
-      return;
-    }
-    try {
-      const result = await createUser({ ...newUser, full_name: newUser.full_name.trim(), username: newUser.username.trim() });
-      setGeneratedPassword({ username: result.username, password: result.default_password });
-      setNewUser({ username: "", full_name: "", role: "cashier" });
-      setAddUserError("");
-      setShowAddUser(false);
-      loadAll();
-    } catch (error) {
-      setAddUserError(error instanceof Error ? error.message : "Failed to create user account.");
-    }
-  }
-
-  async function handleResetPassword(id: number, username: string) {
-    const result = await resetUserPassword(id);
-    setGeneratedPassword({ username, password: result.default_password });
-    loadAll();
-  }
-
-  async function handleUserStatusChange(target: any, status: "active" | "inactive", currentPassword?: string) {
-    setUserStatusError("");
-    setUserStatusBusy(true);
-    try {
-      await updateUserStatus(target.user_id, status, currentPassword);
-      setUserStatusTarget(null);
-      setAdminPasswordPromptOpen(false);
-      setAdminPassword("");
-      setShowAdminPassword(false);
-      setUserStatusSuccess(status === "active" ? "Account reactivated successfully." : "Account deactivated successfully.");
-      await loadAll();
-    } catch (error) {
-      setUserStatusError(error instanceof Error ? error.message : "Failed to update account status.");
-    } finally {
-      setUserStatusBusy(false);
-    }
-  }
-
-  async function handleDeleteUser() {
-    if (!deleteUserTarget) return;
-    setDeleteUserBusy(true);
-    setDeleteUserError("");
-    try {
-      await deleteUnusedUser(deleteUserTarget.user_id);
-      setDeleteUserTarget(null);
-      setUserStatusSuccess("Unused account permanently removed.");
-      await loadAll();
-    } catch (error) {
-      setDeleteUserError(error instanceof Error ? error.message : "Failed to remove user account.");
-    } finally {
-      setDeleteUserBusy(false);
-    }
-  }
-
-  useEffect(() => {
-    if (!userStatusSuccess) return;
-    const timeout = window.setTimeout(() => setUserStatusSuccess(""), 4000);
-    return () => window.clearTimeout(timeout);
-  }, [userStatusSuccess]);
-
   useEffect(() => {
     if (!pwSuccess) return;
     const timeout = window.setTimeout(() => setPwSuccess(""), 4000);
@@ -279,10 +181,6 @@ function SettingsPageInner() {
     const timeout = window.setTimeout(() => setSettingsSaveSuccess(""), 4000);
     return () => window.clearTimeout(timeout);
   }, [settingsSaveSuccess]);
-
-  const visibleUsers = users.filter((account) => userFilter === "all" || account.status === userFilter);
-  const currentUserPage = clampPage(userPage, visibleUsers.length, 5);
-  const pagedUsers = pageSlice(visibleUsers, currentUserPage, 5);
 
   async function handleBackupNow() {
     setBackupBusy(true);
@@ -305,7 +203,7 @@ function SettingsPageInner() {
       a.click();
       URL.revokeObjectURL(url);
 
-      setLastBackupAt(new Date().toLocaleString());
+      setLastBackupAt(formatDateTimeMDY(new Date()));
       setBackupMessage("Backup downloaded.");
     } catch (err) {
       setBackupError(err instanceof Error ? err.message : "Backup failed");
@@ -349,7 +247,7 @@ function SettingsPageInner() {
     setSettingsSaveError("");
     try {
       const settingsToSave = Object.fromEntries(
-        Object.entries(settingsDraft).filter(([key]) => key !== "default_markup_pct"),
+        Object.entries(settingsDraft).filter(([key]) => !["default_markup_pct", "bulk_discount_threshold", "bulk_discount_rate", "senior_discount_rate"].includes(key)),
       );
       const result: unknown = await updateSettings(settingsToSave);
       const savedSettings = result && typeof result === "object" && !Array.isArray(result)
@@ -420,6 +318,7 @@ function SettingsPageInner() {
             success=""
             onSubmit={handleChangePassword}
             submitLabel="Set Password & Continue"
+            busy={pwBusy}
           />
         </div>
       </div>
@@ -434,7 +333,7 @@ function SettingsPageInner() {
       </div>
 
       <div className="grid gap-6 lg:grid-cols-2">
-        <div className="rounded-2xl border border-[#e2e8f0] bg-[#ffffff] p-5">
+        <div className="flex flex-col rounded-2xl border border-[#e2e8f0] bg-[#ffffff] p-5">
           <p className="mb-4 text-sm font-semibold uppercase tracking-wide text-slate-600">
             My Account — Change Password
           </p>
@@ -450,12 +349,13 @@ function SettingsPageInner() {
             onSubmit={handleChangePassword}
             submitLabel="Update Password"
           />
-          {isAdmin ? (
-            <form onSubmit={saveRecoveryQuestion} className="mt-6 space-y-3 border-t border-[#e2e8f0] pt-5">
-              <div>
-                <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-600">My Recovery Question</h2>
-                <p className="mt-1 text-xs leading-5 text-slate-500">This recovery information belongs only to your Administrator account. Enter the answer again whenever you update it; saved answers are never displayed.</p>
-              </div>
+        </div>
+
+        {isAdmin ? (
+          <div className="flex flex-col rounded-2xl border border-[#e2e8f0] bg-[#ffffff] p-5">
+            <h2 className="mb-1 text-sm font-semibold uppercase tracking-wide text-slate-600">My Recovery Question</h2>
+            <p className="mb-4 text-xs leading-5 text-slate-500">This recovery information belongs only to your Administrator account. Enter the answer again whenever you update it; saved answers are never displayed.</p>
+            <form onSubmit={saveRecoveryQuestion} className="flex flex-1 flex-col gap-3">
               <label className="block text-xs font-medium text-slate-500">
                 Security Question
                 <input maxLength={255} required value={recoveryQuestion} onChange={(event) => setRecoveryQuestion(event.target.value)} placeholder="Enter a question only you can answer" className="mt-1.5 w-full rounded-lg border border-[#e2e8f0] bg-[#f1f5f9] px-3 py-2 text-sm text-slate-900" />
@@ -466,163 +366,10 @@ function SettingsPageInner() {
               </label>
               {recoveryQuestionError ? <p role="alert" className="text-sm text-red-600">{recoveryQuestionError}</p> : null}
               {recoveryQuestionMessage ? <p role="status" className="text-sm text-emerald-700">{recoveryQuestionMessage}</p> : null}
-              <div className="flex justify-end">
+              <div className="mt-auto flex justify-end pt-2">
                 <button type="submit" disabled={recoveryQuestionBusy} className="rounded-lg border border-[#e2e8f0] px-3 py-2 text-xs font-semibold text-slate-700 transition hover:border-blue-600 hover:text-blue-700 disabled:opacity-50">{recoveryQuestionBusy ? "Saving..." : "Save Recovery Question"}</button>
               </div>
             </form>
-          ) : null}
-        </div>
-
-        {isAdmin ? (
-          <div className="rounded-2xl border border-[#e2e8f0] bg-[#ffffff] p-5">
-            <div className="mb-4 flex items-center justify-between">
-              <p className="text-sm font-semibold uppercase tracking-wide text-slate-600">
-                User &amp; Account Management
-              </p>
-              {!showAddUser ? (
-                <button
-                  type="button"
-                  onClick={() => setShowAddUser(true)}
-                  className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-blue-700"
-                >
-                  New User
-                </button>
-              ) : null}
-            </div>
-
-            {showAddUser ? (
-              <form onSubmit={handleAddUser} className="mb-4 space-y-2 rounded-lg border border-[#e2e8f0] p-3">
-                <input
-                  className="w-full rounded-lg border border-[#e2e8f0] bg-[#f1f5f9] px-3 py-2 text-sm"
-                  placeholder="Full name"
-                  value={newUser.full_name}
-                  onChange={(e) => { setNewUser({ ...newUser, full_name: e.target.value }); setAddUserError(""); }}
-                />
-                <input
-                  className="w-full rounded-lg border border-[#e2e8f0] bg-[#f1f5f9] px-3 py-2 text-sm"
-                  placeholder="Username"
-                  value={newUser.username}
-                  onChange={(e) => { setNewUser({ ...newUser, username: e.target.value }); setAddUserError(""); }}
-                />
-                <select
-                  className="w-full rounded-lg border border-[#e2e8f0] bg-[#f1f5f9] px-3 py-2 text-sm"
-                  value={newUser.role}
-                  onChange={(e) => { setNewUser({ ...newUser, role: e.target.value }); setAddUserError(""); }}
-                >
-                  <option value="cashier">Cashier</option>
-                  <option value="admin">Administrator</option>
-                </select>
-                {addUserError ? <p role="alert" className="text-xs text-red-600">{addUserError}</p> : null}
-                <div className="flex justify-end gap-2 pt-1">
-                  <button type="button" onClick={closeAddUser} className="rounded-lg border border-[#e2e8f0] px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50">
-                    Cancel
-                  </button>
-                  <button className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white">
-                    Create Account
-                  </button>
-                </div>
-              </form>
-            ) : null}
-
-            {generatedPassword ? (
-              <div className="mb-4 rounded-lg border border-blue-600/40 bg-blue-600/10 p-3 text-sm">
-                <p className="font-semibold text-blue-700">
-                  Default password for {generatedPassword.username}:
-                </p>
-                <p className="font-mono text-lg">{generatedPassword.password}</p>
-                <p className="mt-1 text-xs text-slate-500">
-                  Write this down now — it will not be shown again.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setGeneratedPassword(null)}
-                  className="mt-2 text-xs text-slate-500 underline"
-                >
-                  Dismiss
-                </button>
-              </div>
-            ) : null}
-
-            <div className="mb-3 flex items-center justify-between gap-3">
-              <label className="text-xs font-medium text-slate-500" htmlFor="user-status-filter">Show users</label>
-              <select
-                id="user-status-filter"
-                value={userFilter}
-                onChange={(event) => { setUserFilter(event.target.value as "all" | "active" | "inactive"); setUserPage(1); }}
-                className="rounded-lg border border-[#e2e8f0] bg-white px-3 py-1.5 text-xs text-slate-700"
-              >
-                <option value="all">All Users</option>
-                <option value="active">Active Users</option>
-                <option value="inactive">Inactive Users</option>
-              </select>
-            </div>
-            {userStatusError && !adminPasswordPromptOpen ? <p className="mb-3 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700">{userStatusError}</p> : null}
-            {deleteUserError && !deleteUserTarget ? <p className="mb-3 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700">{deleteUserError}</p> : null}
-            <div className="space-y-2">
-              {pagedUsers.map((u) => (
-                <div
-                  key={u.user_id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#e2e8f0] px-3 py-2 text-sm"
-                >
-                  <div>
-                    <span className="font-medium">{u.full_name}</span>
-                    <span className="ml-2 text-xs uppercase text-slate-500">{u.role}</span>
-                    {u.status === "inactive" ? (
-                      <span className="ml-2 rounded-full bg-slate-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-600">Inactive</span>
-                    ) : null}
-                    {u.must_change_password ? (
-                      <span className="ml-2 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase text-amber-700">
-                        Default PW
-                      </span>
-                    ) : null}
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleResetPassword(u.user_id, u.username)}
-                      className="rounded-md border border-[#e2e8f0] px-2 py-1 text-xs text-slate-600 hover:border-blue-600 hover:text-blue-700"
-                    >
-                      Reset Password
-                    </button>
-                    {u.status === "inactive" ? (
-                      <button
-                        type="button"
-                        onClick={() => { setUserStatusError(""); setUserStatusSuccess(""); setUserStatusAction("active"); setUserStatusTarget(u); }}
-                        disabled={userStatusBusy}
-                        className="rounded-md border border-emerald-200 px-2 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-50"
-                      >Reactivate</button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => { setUserStatusError(""); setUserStatusSuccess(""); setUserStatusAction("inactive"); setUserStatusTarget(u); }}
-                        disabled={userStatusBusy || u.user_id === user?.user_id}
-                        title={u.user_id === user?.user_id ? "You cannot deactivate your own account" : undefined}
-                        className="rounded-md border border-red-200 px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
-                      >Deactivate</button>
-                    )}
-                    {!u.hasHistory ? (
-                      <button
-                        type="button"
-                        onClick={() => { setDeleteUserError(""); setDeleteUserTarget(u); }}
-                        disabled={deleteUserBusy || u.user_id === user?.user_id}
-                        title={u.user_id === user?.user_id ? "You cannot remove your own account" : "Permanently remove an account with no history"}
-                        className="rounded-md border border-red-200 px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
-                      >Remove</button>
-                    ) : null}
-                  </div>
-                </div>
-              ))}
-              {visibleUsers.length === 0 ? <p className="rounded-lg bg-slate-50 px-3 py-4 text-center text-sm text-slate-500">No users in this status.</p> : null}
-            </div>
-            {visibleUsers.length > 0 ? (
-              <Pagination
-                page={currentUserPage}
-                total={visibleUsers.length}
-                size={5}
-                onChange={setUserPage}
-                label="users"
-              />
-            ) : null}
           </div>
         ) : null}
 
@@ -651,21 +398,6 @@ function SettingsPageInner() {
                     onChange={(v) => setSettingsDraft({ ...settingsDraft, delivery_fee_per_unit: v })}
                     currency
                   />
-                  <SettingField
-                    label="Bulk Discount Threshold (units)"
-                    value={settingsDraft.bulk_discount_threshold}
-                    onChange={(v) => setSettingsDraft({ ...settingsDraft, bulk_discount_threshold: v })}
-                  />
-                  <SettingField
-                    label="Bulk Discount Rate (%)"
-                    value={settingsDraft.bulk_discount_rate}
-                    onChange={(v) => setSettingsDraft({ ...settingsDraft, bulk_discount_rate: v })}
-                  />
-                  <SettingField
-                    label="Senior Discount Rate (%)"
-                    value={settingsDraft.senior_discount_rate}
-                    onChange={(v) => setSettingsDraft({ ...settingsDraft, senior_discount_rate: v })}
-                  />
                 </div>
                 <button
                   type="button"
@@ -681,11 +413,6 @@ function SettingsPageInner() {
                 <p>CURRENT VAT · {settings.vat_rate}%</p>
                 <p>CYLINDER EXCHANGE FEE · ₱{settings.cylinder_exchange_fee}</p>
                 <p>DELIVERY FEE · ₱{settings.delivery_fee_per_unit} per LPG unit</p>
-                <p>
-                  BULK DISCOUNT · {settings.bulk_discount_threshold}+ units ={" "}
-                  {settings.bulk_discount_rate}% off
-                </p>
-                <p>SENIOR DISCOUNT · {settings.senior_discount_rate}%</p>
               </div>
             </div>
           </div>
@@ -806,22 +533,6 @@ function SettingsPageInner() {
         onCancel={() => setRestoreFile(null)}
       />
       <ConfirmDialog
-        open={deleteUserTarget !== null}
-        title={`Permanently remove ${deleteUserTarget?.full_name ?? "this account"}?`}
-        message={
-          <span className="block">
-            This permanently deletes an account with no linked history. Accounts with sales, shifts, audit records, reports, or purchase orders cannot be removed and should be deactivated instead.
-            {deleteUserError ? <span className="mt-2 block text-sm text-red-600">{deleteUserError}</span> : null}
-          </span>
-        }
-        confirmLabel="Remove Account"
-        cancelLabel="Cancel"
-        tone="danger"
-        busy={deleteUserBusy}
-        onConfirm={handleDeleteUser}
-        onCancel={() => { setDeleteUserTarget(null); setDeleteUserError(""); }}
-      />
-      <ConfirmDialog
         open={settingsConfirmOpen}
         title="Save Transaction & Tax Settings?"
         message={
@@ -841,67 +552,6 @@ function SettingsPageInner() {
           }
         }}
       />
-      <ConfirmDialog
-        open={userStatusTarget !== null && !adminPasswordPromptOpen}
-        title={`${userStatusAction === "active" ? "Reactivate" : "Deactivate"} ${userStatusTarget?.full_name ?? "this user"}?`}
-        message={
-          <span className="block">
-            {userStatusAction === "active"
-              ? "This will restore their access to log into the system."
-              : "They will no longer be able to log in. Their historical sales, shift, and audit records will remain available."}
-          </span>
-        }
-        confirmLabel={userStatusAction === "active" ? "Reactivate" : "Deactivate"}
-        cancelLabel="Cancel"
-        tone={userStatusAction === "active" ? "primary" : "danger"}
-        busy={userStatusBusy}
-        onConfirm={() => { setUserStatusError(""); setAdminPassword(""); setAdminPasswordPromptOpen(true); }}
-        onCancel={() => { setUserStatusTarget(null); setUserStatusError(""); }}
-      />
-      {adminPasswordPromptOpen && userStatusTarget ? (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-sm">
-          <form
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="admin-password-title"
-            onSubmit={(event) => {
-              event.preventDefault();
-              handleUserStatusChange(userStatusTarget, userStatusAction, adminPassword);
-            }}
-            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
-          >
-            <h2 id="admin-password-title" className="text-lg font-semibold text-slate-900">Confirm Admin Password</h2>
-            <p className="mt-2 text-sm text-slate-600">Please enter your administrator password to confirm {userStatusAction === "active" ? "reactivating" : "deactivating"} {userStatusTarget.full_name}.</p>
-            <label htmlFor="admin-password" className="mt-5 block text-xs font-semibold uppercase tracking-wide text-slate-500">Admin Password</label>
-            <div className="mt-1 flex gap-2">
-              <input
-                autoFocus
-                id="admin-password"
-                type={showAdminPassword ? "text" : "password"}
-                autoComplete="current-password"
-                value={adminPassword}
-                onChange={(event) => setAdminPassword(event.target.value)}
-                className="min-w-0 flex-1 rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
-              />
-              <button type="button" onClick={() => setShowAdminPassword((visible) => !visible)} className="rounded-lg border border-[#e2e8f0] px-3 text-xs font-semibold text-slate-600 hover:bg-slate-50">
-                {showAdminPassword ? "Hide" : "Show"}
-              </button>
-            </div>
-            {userStatusError ? <p role="alert" className="mt-2 text-sm text-red-600">{userStatusError}</p> : null}
-            <div className="mt-6 flex justify-end gap-2">
-              <button type="button" disabled={userStatusBusy} onClick={() => { setAdminPasswordPromptOpen(false); setUserStatusTarget(null); setAdminPassword(""); setUserStatusError(""); }} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50">Cancel</button>
-              <button type="submit" disabled={userStatusBusy || !adminPassword} className={`rounded-lg px-4 py-2 text-sm font-semibold text-white disabled:opacity-50 ${userStatusAction === "active" ? "bg-blue-600 hover:bg-blue-700" : "bg-red-600 hover:bg-red-700"}`}>
-                {userStatusBusy ? "Verifying…" : userStatusAction === "active" ? "Confirm Reactivation" : "Confirm Deactivation"}
-              </button>
-            </div>
-          </form>
-        </div>
-      ) : null}
-      {userStatusSuccess ? (
-        <div role="status" className="fixed right-5 top-5 z-[80] rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800 shadow-lg">
-          {userStatusSuccess}
-        </div>
-      ) : null}
       {settingsSaveSuccess ? (
         <div role="status" className="fixed right-5 top-20 z-[80] rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800 shadow-lg">
           {settingsSaveSuccess}
@@ -927,6 +577,7 @@ function PasswordForm({
   success,
   onSubmit,
   submitLabel,
+  busy = false,
 }: {
   currentPassword: string;
   newPassword: string;
@@ -938,28 +589,23 @@ function PasswordForm({
   success: string;
   onSubmit: (e: React.FormEvent) => void;
   submitLabel: string;
+  busy?: boolean;
 }) {
   const [showPasswords, setShowPasswords] = useState(false);
   return (
     <form onSubmit={onSubmit} className="space-y-3">
-      <PasswordInput
-        placeholder="Current password"
-        value={currentPassword}
-        onChange={setCurrentPassword}
-        show={showPasswords}
-      />
-      <PasswordInput
-        placeholder="New password"
-        value={newPassword}
-        onChange={setNewPassword}
-        show={showPasswords}
-      />
-      <PasswordInput
-        placeholder="Confirm new password"
-        value={confirmPassword}
-        onChange={setConfirmPassword}
-        show={showPasswords}
-      />
+      <div>
+        <label htmlFor="current-password" className="block text-xs font-medium text-slate-500">Current Password</label>
+        <PasswordInput id="current-password" placeholder="Enter current password" value={currentPassword} onChange={setCurrentPassword} show={showPasswords} />
+      </div>
+      <div>
+        <label htmlFor="new-password" className="block text-xs font-medium text-slate-500">New Password</label>
+        <PasswordInput id="new-password" placeholder="Enter new password" value={newPassword} onChange={setNewPassword} show={showPasswords} />
+      </div>
+      <div>
+        <label htmlFor="confirm-new-password" className="block text-xs font-medium text-slate-500">Confirm New Password</label>
+        <PasswordInput id="confirm-new-password" placeholder="Confirm new password" value={confirmPassword} onChange={setConfirmPassword} show={showPasswords} />
+      </div>
       <label className="flex items-center gap-2 text-xs text-slate-500">
         <input
           type="checkbox"
@@ -970,8 +616,8 @@ function PasswordForm({
       </label>
       {error ? <p className="text-sm text-red-600">{error}</p> : null}
       {success ? <p className="text-sm text-emerald-700">{success}</p> : null}
-      <button className="w-full rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700">
-        {submitLabel}
+      <button disabled={busy} className="w-full rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-wait disabled:opacity-60">
+        {busy ? "Saving Password…" : submitLabel}
       </button>
     </form>
   );
@@ -1023,11 +669,13 @@ export default function SettingsPage() {
 }
 
 function PasswordInput({
+  id,
   placeholder,
   value,
   onChange,
   show,
 }: {
+  id: string;
   placeholder: string;
   value: string;
   onChange: (v: string) => void;
@@ -1035,9 +683,10 @@ function PasswordInput({
 }) {
   return (
     <input
+      id={id}
       type={show ? "text" : "password"}
       placeholder={placeholder}
-      className="w-full rounded-lg border border-[#e2e8f0] bg-[#f1f5f9] px-3 py-2 text-sm"
+      className="mt-1.5 w-full rounded-lg border border-[#e2e8f0] bg-[#f1f5f9] px-3 py-2 text-sm"
       value={value}
       onChange={(e) => onChange(e.target.value)}
     />

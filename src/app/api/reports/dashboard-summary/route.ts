@@ -64,7 +64,11 @@ export async function GET(req: NextRequest) {
       serialize({
         totalProducts,
         lowStockAlerts: lowStock.map((p) => ({
+          product_id: p.product_id,
+          sku: p.sku,
           name: p.name,
+          category: p.category,
+          uom: p.uom,
           stock_qty: p.stock_qty,
           min_stock: p.min_stock,
         })),

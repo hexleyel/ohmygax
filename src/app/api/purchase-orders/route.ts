@@ -7,6 +7,7 @@ import { serialize } from "@/lib/serialize";
 import { purchaseOrderLineKey } from "@/lib/purchaseOrderLineKey";
 import { todayInManila } from "@/lib/dateOnly";
 import { realBinLocation } from "@/lib/binLocations";
+import { rejectMutationAfterXReport } from "@/lib/shiftMutationGuard";
 
 export async function GET(req: NextRequest) {
   try {
@@ -90,11 +91,16 @@ type POItem = { product_id: number; quantity: number; unit_cost: number };
 export async function POST(req: NextRequest) {
   try {
     const session = requireAuth(req);
+    const lockResponse = await rejectMutationAfterXReport(session.user_id);
+    if (lockResponse) return lockResponse;
     const body = await req.json();
     const items: POItem[] = Array.isArray(body.items) ? body.items : [];
 
     if (items.length === 0) {
       return NextResponse.json({ error: "At least one item is required" }, { status: 400 });
+    }
+    if (items.some((item) => !Number.isInteger(Number(item.quantity)) || Number(item.quantity) < 1 || !Number.isFinite(Number(item.unit_cost)) || Number(item.unit_cost) < 0)) {
+      return NextResponse.json({ error: "Each line needs a positive whole-number quantity and a valid unit cost." }, { status: 400 });
     }
 
     const productIds = items.map((item) => Number(item.product_id));
@@ -127,10 +133,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Estimated delivery date must be today or later." }, { status: 400 });
     }
 
-    const total_amount = items.reduce(
-      (sum, item) => sum + Number(item.quantity) * Number(item.unit_cost),
-      0,
-    );
+    const lineTotals = items.map((item) => Number(item.quantity) * Number(item.unit_cost));
+    if (lineTotals.some((amount) => !Number.isFinite(amount) || amount < 0)) {
+      return NextResponse.json({ error: "Expected totals must be valid amounts of zero or more." }, { status: 400 });
+    }
+    const total_amount = lineTotals.reduce((sum, amount) => sum + amount, 0);
 
     const order = await db.purchaseOrder.create({
       data: {
@@ -149,6 +156,11 @@ export async function POST(req: NextRequest) {
       },
       include: { supplier: true, items: { include: { product: true, warehouseLocation: true } } },
     });
+
+    await db.$transaction(items.map((item) => db.product.update({
+      where: { product_id: Number(item.product_id) },
+      data: { base_price: Number(item.unit_cost) },
+    })));
 
     // Derived from the id so PO numbers are unique and sequential.
     const referenceNo = buildPurchaseOrderNo(order.po_id, order.order_date);

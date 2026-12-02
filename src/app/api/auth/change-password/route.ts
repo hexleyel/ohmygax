@@ -7,13 +7,20 @@ import { writeAuditLog } from "@/lib/audit";
 export async function POST(req: NextRequest) {
   try {
     const session = requireAuth(req);
-    const body = await req.json();
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return NextResponse.json({ error: "Enter your current and new password." }, { status: 400 });
+    }
     const { current_password, new_password } = body as {
-      current_password: string;
-      new_password: string;
+      current_password?: unknown;
+      new_password?: unknown;
     };
 
-    if (!new_password || new_password.length < 8) {
+    if (typeof current_password !== "string" || !current_password) {
+      return NextResponse.json({ error: "Enter your current password." }, { status: 400 });
+    }
+
+    if (typeof new_password !== "string" || new_password.length < 8) {
       return NextResponse.json(
         { error: "New password must be at least 8 characters" },
         { status: 400 },
@@ -24,7 +31,7 @@ export async function POST(req: NextRequest) {
       where: { user_id: session.user_id },
     });
 
-    const matches = await bcrypt.compare(current_password || "", user.password);
+    const matches = await bcrypt.compare(current_password, user.password);
     if (!matches) {
       return NextResponse.json(
         { error: "Current password is incorrect" },

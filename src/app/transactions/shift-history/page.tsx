@@ -2,6 +2,8 @@
 
 import { Fragment, useEffect, useState, useCallback } from "react";
 import AdminOnly from "@/components/AdminOnly";
+import DatePicker from "@/components/DatePicker";
+import { formatDateTimeMDY } from "@/lib/format";
 
 type CashierInfo = { user_id: number; full_name: string; username: string };
 
@@ -25,10 +27,7 @@ function fmt(n: number) {
 }
 
 function fmtDate(iso: string) {
-  return new Date(iso).toLocaleString("en-US", {
-    year: "2-digit", month: "numeric", day: "numeric",
-    hour: "numeric", minute: "2-digit", hour12: true,
-  });
+  return formatDateTimeMDY(iso);
 }
 
 function VariancePill({ value }: { value: number | null }) {
@@ -130,13 +129,11 @@ function ShiftHistoryView() {
       <div className="mb-5 flex flex-wrap gap-3 rounded-2xl border border-[#e2e8f0] bg-white p-4">
         <div className="flex flex-col gap-1">
           <label className="text-xs text-slate-500">From</label>
-          <input type="date" value={from} onChange={(e) => setFrom(e.target.value)}
-            className="rounded-lg border border-[#e2e8f0] bg-[#f1f5f9] px-3 py-2 text-sm" />
+          <DatePicker value={from} onChange={setFrom} ariaLabel="From date" />
         </div>
         <div className="flex flex-col gap-1">
           <label className="text-xs text-slate-500">To</label>
-          <input type="date" value={to} onChange={(e) => setTo(e.target.value)}
-            className="rounded-lg border border-[#e2e8f0] bg-[#f1f5f9] px-3 py-2 text-sm" />
+          <DatePicker value={to} onChange={setTo} ariaLabel="To date" />
         </div>
         <div className="flex flex-col gap-1">
           <label className="text-xs text-slate-500">Cashier</label>

@@ -6,6 +6,7 @@ import { listWarehouseLocations } from "@/utils/api-services/warehouseLocationSe
 import { isGeneratedProductPlaceholder, realBinLocation } from "@/lib/binLocations";
 import AdminOnly from "@/components/AdminOnly";
 import ConfirmDialog from "@/components/ConfirmDialog";
+import { formatDateTimeMDY } from "@/lib/format";
 
 type Product = {
   product_id: number;
@@ -42,21 +43,10 @@ function WarehousePageView() {
   const [emptyLocationOptions, setEmptyLocationOptions] = useState<string[]>([]);
   const [locationSubmitting, setLocationSubmitting] = useState(false);
   const [locationError, setLocationError] = useState("");
-  const [addLocationOpen, setAddLocationOpen] = useState(false);
-  const [rackCode, setRackCode] = useState("");
-  const [locationType, setLocationType] = useState("RACK");
-  const [addLocationError, setAddLocationError] = useState("");
-  const [addLocationSubmitting, setAddLocationSubmitting] = useState(false);
-  const [archiveTarget, setArchiveTarget] = useState("");
-  const [archiveError, setArchiveError] = useState("");
-  const [archiveSubmitting, setArchiveSubmitting] = useState(false);
   const [viewArchiveOpen, setViewArchiveOpen] = useState(false);
   const [archivedLocations, setArchivedLocations] = useState<ArchivedLocation[]>([]);
   const [archiveLoading, setArchiveLoading] = useState(false);
-  const [restoreCode, setRestoreCode] = useState<string | null>(null);
   const [restoreError, setRestoreError] = useState("");
-  const [restoreSubmitting, setRestoreSubmitting] = useState(false);
-  const [confirmNewLocationOpen, setConfirmNewLocationOpen] = useState(false);
 
   async function load() {
     const [nextProducts, nextLocations, nextEmptyLocations] = await Promise.all([
@@ -149,48 +139,6 @@ function WarehousePageView() {
     }
   }
 
-  function openAddLocation() {
-    setRackCode("");
-    setLocationType("RACK");
-    setAddLocationError("");
-    setAddLocationOpen(true);
-  }
-
-  function saveNewLocation(event: React.FormEvent) {
-    event.preventDefault();
-    setAddLocationError("");
-    if (!rackCode.trim()) {
-      setAddLocationError("Enter a bin or rack code.");
-      return;
-    }
-    setConfirmNewLocationOpen(true);
-  }
-
-  async function confirmNewLocation() {
-    const code = `${locationType}-${rackCode.trim().toUpperCase()}`;
-    setAddLocationSubmitting(true);
-    try {
-      const response = await fetch("/api/inventory/locations", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          location: code,
-          location_type: locationType,
-        }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Failed to save location.");
-      setConfirmNewLocationOpen(false);
-      setAddLocationOpen(false);
-      await load();
-    } catch (error) {
-      setConfirmNewLocationOpen(false);
-      setAddLocationError(error instanceof Error ? error.message : "Failed to save location.");
-    } finally {
-      setAddLocationSubmitting(false);
-    }
-  }
-
   async function openArchive() {
     setViewArchiveOpen(true);
     setArchiveLoading(true);
@@ -204,50 +152,6 @@ function WarehousePageView() {
       setRestoreError(error instanceof Error ? error.message : "Failed to load archived locations.");
     } finally {
       setArchiveLoading(false);
-    }
-  }
-
-  async function restoreLocation(code: string) {
-    setRestoreCode(code);
-    setRestoreError("");
-    setRestoreSubmitting(true);
-    try {
-      const response = await fetch("/api/inventory/locations", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Failed to restore location.");
-      setArchivedLocations((locations) => locations.filter((location) => location.code !== code));
-      await load();
-    } catch (error) {
-      setRestoreError(error instanceof Error ? error.message : "Failed to restore location.");
-    } finally {
-      setRestoreCode(null);
-      setRestoreSubmitting(false);
-    }
-  }
-
-  async function archiveLocation() {
-    if (!archiveTarget) return;
-    setArchiveSubmitting(true);
-    setArchiveError("");
-    try {
-      const response = await fetch("/api/inventory/locations", {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: archiveTarget }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Failed to archive storage location.");
-      setArchiveTarget("");
-      await load();
-    } catch (error) {
-      setArchiveError(error instanceof Error ? error.message : "Failed to archive storage location.");
-      setArchiveTarget("");
-    } finally {
-      setArchiveSubmitting(false);
     }
   }
 
@@ -284,9 +188,6 @@ function WarehousePageView() {
           onChange={(e) => setSearch(e.target.value)}
         />
         <div className="flex items-center gap-2">
-          <button type="button" onClick={openAddLocation} className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700">
-            <span aria-hidden="true" className="text-lg leading-none">+</span> Add Rack
-          </button>
           <button type="button" onClick={openArchive} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50">
             View Archive
           </button>
@@ -317,11 +218,7 @@ function WarehousePageView() {
               <tr key={location} className="border-t border-[#e2e8f0]">
                 <td className="px-4 py-3 font-semibold">{location}</td>
                 <td colSpan={3} className="px-4 py-3 text-sm text-slate-500">Empty storage location</td>
-                <td className="py-3 pl-8 pr-5 text-right">
-                  <button type="button" onClick={() => { setArchiveError(""); setArchiveTarget(location); }} className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:border-slate-500 hover:bg-slate-50">
-                    Archive
-                  </button>
-                </td>
+                <td className="py-3 pl-8 pr-5 text-right text-slate-400">—</td>
               </tr>
             ) : items.map((product, idx) => (
                 <tr key={product.product_id} className="border-t border-[#e2e8f0]">
@@ -352,14 +249,6 @@ function WarehousePageView() {
                       >
                         Transfer to Store
                       </button>
-                      <button
-                        type="button"
-                        disabled
-                        title="Locations holding products cannot be archived."
-                        className="w-[82px] shrink-0 cursor-not-allowed rounded-md border border-slate-300 px-2 py-1.5 text-xs font-semibold text-slate-600 opacity-50"
-                      >
-                        Archive
-                      </button>
                     </div>
                   </td>
                 </tr>
@@ -367,51 +256,6 @@ function WarehousePageView() {
           </tbody>
         </table>
       </div>
-
-      {addLocationOpen ? (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center overflow-y-auto bg-slate-900/50 p-4">
-          <form role="dialog" aria-modal="true" aria-labelledby="add-location-title" onSubmit={saveNewLocation} className="my-8 w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl">
-            <p className="text-xs font-semibold uppercase tracking-widest text-slate-500">Warehouse</p>
-            <h2 id="add-location-title" className="mb-5 text-xl font-semibold">Add Storage Location</h2>
-            <label className="mb-4 block">
-              <span className="mb-1 block text-sm text-slate-600">Bin / Rack Code</span>
-              <div className="flex overflow-hidden rounded-lg border border-[#e2e8f0]">
-                <span className="bg-slate-100 px-3 py-2 text-sm font-medium text-slate-600">{locationType}-</span>
-                <input required maxLength={70} value={rackCode} onChange={(event) => setRackCode(event.target.value.toUpperCase())} placeholder="A-01" className="min-w-0 flex-1 px-3 py-2 text-sm outline-none" />
-              </div>
-              <span className="mt-1 block text-xs text-slate-500">Saved location: {locationType}-{rackCode.trim().toUpperCase() || "..."}</span>
-            </label>
-            <label className="mb-5 block">
-              <span className="mb-1 block text-sm text-slate-600">Location Type</span>
-              <select value={locationType} onChange={(event) => setLocationType(event.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm focus:outline-none focus:ring-1 focus:ring-primary">
-                <option value="RACK">Rack</option><option value="SHELF">Shelf</option>
-              </select>
-            </label>
-            {addLocationError ? <p role="alert" className="mb-4 text-sm text-red-600">{addLocationError}</p> : null}
-            <div className="flex justify-end gap-2">
-              <button type="button" disabled={addLocationSubmitting} onClick={() => setAddLocationOpen(false)} className="rounded-lg border border-slate-200 px-4 py-2 text-sm text-slate-600 hover:bg-slate-50">Cancel</button>
-              <button type="submit" disabled={addLocationSubmitting} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60">{addLocationSubmitting ? "Savingâ€¦" : "Save Location"}</button>
-            </div>
-          </form>
-        </div>
-      ) : null}
-
-      {confirmNewLocationOpen ? (
-        <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-900/55 p-4">
-          <section role="dialog" aria-modal="true" aria-labelledby="confirm-new-location-title" className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
-            <h2 id="confirm-new-location-title" className="text-lg font-semibold text-slate-900">Confirm New Location</h2>
-            <p className="mt-2 text-sm text-slate-600">Review the storage location details before saving.</p>
-            <dl className="mt-4 space-y-3 rounded-lg bg-slate-50 p-4 text-sm">
-              <div className="flex justify-between gap-4"><dt className="text-slate-500">Code</dt><dd className="font-mono font-semibold text-slate-900">{locationType}-{rackCode.trim().toUpperCase()}</dd></div>
-              <div className="flex justify-between gap-4"><dt className="text-slate-500">Type</dt><dd className="font-semibold capitalize text-slate-900">{locationType.toLowerCase()}</dd></div>
-            </dl>
-            <div className="mt-6 flex justify-end gap-2">
-              <button type="button" disabled={addLocationSubmitting} onClick={() => setConfirmNewLocationOpen(false)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60">Cancel</button>
-              <button type="button" disabled={addLocationSubmitting} onClick={confirmNewLocation} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60">{addLocationSubmitting ? "Savingâ€¦" : "Confirm"}</button>
-            </div>
-          </section>
-        </div>
-      ) : null}
 
       {viewArchiveOpen ? (
         <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/50 p-4">
@@ -425,21 +269,20 @@ function WarehousePageView() {
             </header>
             {restoreError ? <p role="alert" className="mx-6 mt-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{restoreError}</p> : null}
             <div className="max-h-[65vh] overflow-auto p-4">
-              {archiveLoading ? <p className="p-6 text-center text-sm text-slate-500">Loading archived locationsâ€¦</p> : (
+                  {archiveLoading ? <p className="p-6 text-center text-sm text-slate-500">Loading archived locations…</p> : (
                 <div className="overflow-x-auto rounded-xl border border-slate-200">
                   <table className="min-w-full text-left text-sm">
                     <thead className="bg-slate-100 text-slate-500"><tr>
-                      <th className="px-4 py-3">Bin Location</th><th className="px-4 py-3">Location Type</th><th className="px-4 py-3">Archived Date</th><th className="px-4 py-3 text-right">Action</th>
+                      <th className="px-4 py-3">Bin Location</th><th className="px-4 py-3">Location Type</th><th className="px-4 py-3">Archived Date</th>
                     </tr></thead>
                     <tbody>
                       {archivedLocations.length ? archivedLocations.map((location) => (
                         <tr key={location.code} className="border-t border-slate-200">
                           <td className="px-4 py-3 font-mono">{location.code}</td>
                           <td className="px-4 py-3 capitalize">{location.location_type.toLowerCase()}</td>
-                          <td className="px-4 py-3">{location.archived_at ? new Date(location.archived_at).toLocaleString() : "â€”"}</td>
-                          <td className="px-4 py-3 text-right"><button type="button" disabled={restoreSubmitting} onClick={() => restoreLocation(location.code)} className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50">{restoreCode === location.code ? "Restoringâ€¦" : "Unarchive"}</button></td>
+                          <td className="px-4 py-3">{formatDateTimeMDY(location.archived_at)}</td>
                         </tr>
-                      )) : <tr><td colSpan={4} className="px-4 py-8 text-center text-slate-500">No archived locations.</td></tr>}
+                      )) : <tr><td colSpan={3} className="px-4 py-8 text-center text-slate-500">No archived locations.</td></tr>}
                     </tbody>
                   </table>
                 </div>
@@ -534,18 +377,6 @@ function WarehousePageView() {
         onConfirm={confirmStockTransfer}
         onCancel={() => setTransferConfirmOpen(false)}
       />
-      <ConfirmDialog
-        open={Boolean(archiveTarget)}
-        title="Archive Empty Location?"
-        message={archiveTarget ? `Archive ${archiveTarget}? It will be hidden from the active warehouse locations.` : null}
-        confirmLabel="Archive Location"
-        cancelLabel="Cancel"
-        tone="danger"
-        busy={archiveSubmitting}
-        onConfirm={archiveLocation}
-        onCancel={() => setArchiveTarget("")}
-      />
-      {archiveError ? <p role="alert" className="fixed bottom-4 right-4 z-[80] rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700 shadow-lg">{archiveError}</p> : null}
     </div>
   );
 }

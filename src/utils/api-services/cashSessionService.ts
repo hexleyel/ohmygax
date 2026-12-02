@@ -1,7 +1,29 @@
+async function readJsonResponse<T extends Record<string, unknown>>(res: Response, context: string): Promise<T> {
+  const rawText = await res.text();
+  let data: T = {} as T;
+  if (rawText.trim()) {
+    try {
+      const parsed: unknown = JSON.parse(rawText);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) data = parsed as T;
+    } catch {
+      if (res.ok) throw new Error(`The server returned invalid data while ${context}.`);
+    }
+  }
+  if (!res.ok) {
+    const message = typeof data.error === "string"
+      ? data.error
+      : typeof data.message === "string"
+        ? data.message
+        : null;
+    throw new Error(message || `${context} failed (HTTP ${res.status}).`);
+  }
+  if (!rawText.trim()) throw new Error(`The server returned an empty response while ${context}.`);
+  return data;
+}
+
 export async function getCashSessionStatus() {
   const res = await fetch("/api/cash-sessions", { cache: "no-store" });
-  if (!res.ok) throw new Error("Failed to load cash session");
-  return res.json();
+  return readJsonResponse(res, "loading cash session");
 }
 
 export async function openCashSession(beginning_balance: number) {
@@ -10,27 +32,14 @@ export async function openCashSession(beginning_balance: number) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ beginning_balance }),
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Failed to open shift");
-  return data;
+  return readJsonResponse(res, "opening shift");
 }
 
 export async function closeCashSession(actual_cash_counted: number, cash_denominations: Record<string, number>) {
-  const res = await fetch("/api/cash-sessions/close", {
-    method: "POST",
+  const res = await fetch("/api/cash-sessions", {
+    method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ actual_cash_counted, cash_denominations }),
   });
-  const text = await res.text();
-  let data: { error?: string } = {};
-  try {
-    const parsed: unknown = text ? JSON.parse(text) : {};
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      data = parsed as { error?: string };
-    }
-  } catch {
-    throw new Error(`The server returned an invalid response while closing the shift (${res.status}).`);
-  }
-  if (!res.ok) throw new Error(data.error || `Failed to close shift (${res.status})`);
-  return data;
+  return readJsonResponse(res, "closing shift");
 }

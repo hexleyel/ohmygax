@@ -8,6 +8,8 @@ import {
   updateCustomer,
 } from "@/utils/api-services/customerService";
 import ConfirmDialog from "@/components/ConfirmDialog";
+import { useShiftXReportStatus } from "@/hooks/useShiftXReportStatus";
+import { X_REPORT_MUTATION_LOCK_MESSAGE } from "@/lib/xReportLock";
 
 type Customer = {
   customer_id: number;
@@ -41,6 +43,8 @@ const TYPE_STYLES: Record<string, string> = {
 };
 
 export default function CustomersPage() {
+  const { loaded: shiftStatusLoaded, failed: shiftStatusFailed, xReportGenerated } = useShiftXReportStatus();
+  const mutationsLocked = !shiftStatusLoaded || shiftStatusFailed || xReportGenerated;
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [form, setForm] = useState(emptyForm);
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -52,6 +56,13 @@ export default function CustomersPage() {
   const [saveConfirmOpen, setSaveConfirmOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [touched, setTouched] = useState({ name: false, phone: false, address: false, email: false });
+
+  useEffect(() => {
+    if (!xReportGenerated) return;
+    setShowForm(false);
+    setSaveConfirmOpen(false);
+    setDeleteTarget(null);
+  }, [xReportGenerated]);
 
   async function load() {
     setLoading(true);
@@ -78,6 +89,7 @@ export default function CustomersPage() {
   }
 
   function startEdit(customer: Customer) {
+    if (mutationsLocked) { setError(X_REPORT_MUTATION_LOCK_MESSAGE); return; }
     setEditingId(customer.customer_id);
     setForm({
       name: customer.name,
@@ -116,6 +128,7 @@ export default function CustomersPage() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError("");
+    if (mutationsLocked) { setError(X_REPORT_MUTATION_LOCK_MESSAGE); return; }
     if (!canSave) {
       setTouched({ name: true, phone: true, address: true, email: true });
       return;
@@ -124,6 +137,7 @@ export default function CustomersPage() {
   }
 
   async function confirmSaveCustomer() {
+    if (mutationsLocked) { setError(X_REPORT_MUTATION_LOCK_MESSAGE); setSaveConfirmOpen(false); return; }
     setSaving(true);
     setError("");
     try {
@@ -153,6 +167,7 @@ export default function CustomersPage() {
   }
 
   async function confirmDelete() {
+    if (mutationsLocked) { setError(X_REPORT_MUTATION_LOCK_MESSAGE); setDeleteTarget(null); return; }
     if (!deleteTarget) return;
     setDeleting(true);
     setError("");
@@ -181,9 +196,12 @@ export default function CustomersPage() {
             {customers.length} CUSTOMERS · {vipCount} VIP · {bulkCount} BULK
           </p>
         </div>
+        {!shiftStatusLoaded ? <p className="text-sm text-slate-500">Checking shift status…</p> : null}
         <button
           type="button"
+          disabled={mutationsLocked}
           onClick={() => {
+            if (mutationsLocked) { setError(X_REPORT_MUTATION_LOCK_MESSAGE); return; }
             if (showForm) {
               closeForm();
               return;
@@ -193,13 +211,16 @@ export default function CustomersPage() {
             setError("");
             setShowForm(true);
           }}
-          className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700"
+          className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
         >
-          New Customer
+          {xReportGenerated ? "Customer Actions Locked" : "New Customer"}
         </button>
       </div>
 
-      {showForm ? (
+      {xReportGenerated ? <p role="status" className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">{X_REPORT_MUTATION_LOCK_MESSAGE} Customer creation, editing, and deletion are unavailable.</p> : null}
+      {shiftStatusFailed ? <p role="alert" className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">Shift status could not be verified. Customer changes are temporarily unavailable.</p> : null}
+
+      {showForm && !mutationsLocked ? (
         <form
           onSubmit={handleSubmit}
           className="mb-6 rounded-2xl border border-[#e2e8f0] bg-[#ffffff] p-5"
@@ -366,15 +387,17 @@ export default function CustomersPage() {
                     <div className="flex gap-2">
                       <button
                         type="button"
+                        disabled={mutationsLocked}
                         onClick={() => startEdit(customer)}
-                        className="rounded-md border border-[#e2e8f0] px-2 py-1 text-xs text-slate-600 hover:border-blue-600 hover:text-blue-700"
+                        className="rounded-md border border-[#e2e8f0] px-2 py-1 text-xs text-slate-600 hover:border-blue-600 hover:text-blue-700 disabled:cursor-not-allowed disabled:opacity-40"
                       >
                         Edit
                       </button>
                       <button
                         type="button"
+                        disabled={mutationsLocked}
                         onClick={() => setDeleteTarget(customer)}
-                        className="rounded-md border border-[#e2e8f0] px-2 py-1 text-xs text-slate-600 hover:border-red-500 hover:text-red-600"
+                        className="rounded-md border border-[#e2e8f0] px-2 py-1 text-xs text-slate-600 hover:border-red-500 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40"
                       >
                         Delete
                       </button>

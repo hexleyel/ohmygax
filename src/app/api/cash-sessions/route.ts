@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import db from "@/lib/db";
 import { AuthError, requireAuth } from "@/lib/auth";
 import { serialize } from "@/lib/serialize";
+import { getCashierDailyXReport, getLatestShiftXReportStatus, isCashierLockedForToday } from "@/lib/cashierShift";
+import { closeCashSession } from "@/lib/closeCashSession";
 
 export async function GET(req: NextRequest) {
   try {
@@ -12,31 +14,43 @@ export async function GET(req: NextRequest) {
       orderBy: { opened_at: "desc" },
     });
 
-    const startOfDay = new Date();
-    startOfDay.setHours(0, 0, 0, 0);
+    const [transactions, dailyReport, latestShiftReport] = await Promise.all([
+      openSession
+        ? db.transaction.findMany({
+            where: { session_id: openSession.session_id, voided: false },
+            orderBy: { transaction_date: "desc" },
+          })
+        : Promise.resolve([]),
+      session.role === "cashier" ? getCashierDailyXReport(session.user_id) : Promise.resolve(null),
+      getLatestShiftXReportStatus(session.user_id),
+    ]);
 
-    // Fetch transactions scoped to the active session when one is open,
-    // otherwise fall back to all of today's transactions for this cashier
-    // (covers the edge-case where they view after closing their shift).
-    const transactions = await db.transaction.findMany({
-      where: openSession
-        ? { session_id: openSession.session_id }
-        : { user_id: session.user_id, transaction_date: { gte: startOfDay } },
-      orderBy: { transaction_date: "desc" },
-    });
-
-    return NextResponse.json(serialize({ openSession, transactions }));
+    return NextResponse.json(serialize({
+      session: openSession,
+      openSession,
+      transactions,
+      lockedForToday: Boolean(dailyReport),
+      dailyLock: dailyReport ? { date: dailyReport.date, sessionId: dailyReport.session.session_id, report: dailyReport.session.x_report_snapshot } : null,
+      ...latestShiftReport,
+    }));
   } catch (error) {
     if (error instanceof AuthError) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }
-    throw error;
+    console.error("Cash session status load failed:", error);
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : "Failed to load cash session.", session: null, openSession: null, transactions: [], lockedForToday: false, dailyLock: null },
+      { status: 500 },
+    );
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
     const session = requireAuth(req);
+    if (session.role === "cashier" && await isCashierLockedForToday(session.user_id)) {
+      return NextResponse.json({ error: "Your shift has ended for today. You can view your X-Report; cashier transactions reset tomorrow." }, { status: 403 });
+    }
     const body = await req.json();
     const rawBeginningBalance = body?.beginning_balance;
     const beginning_balance =
@@ -72,6 +86,11 @@ export async function POST(req: NextRequest) {
     if (error instanceof AuthError) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }
-    throw error;
+    console.error("Cash session open failed:", error);
+    return NextResponse.json({ error: error instanceof Error ? error.message : "Failed to open cash shift." }, { status: 500 });
   }
+}
+
+export async function PATCH(req: NextRequest) {
+  return closeCashSession(req);
 }

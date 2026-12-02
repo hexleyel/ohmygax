@@ -8,11 +8,13 @@ import {
 } from "@/utils/api-services/categoryService";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import AdminOnly from "@/components/AdminOnly";
+import { suggestCategoryPrefix } from "@/lib/category-prefix";
 
 type Category = {
   category_id: number;
   code: string;
   name: string;
+  prefixCode?: string | null;
   isArchived: boolean;
   status: string;
   product_count: number;
@@ -27,6 +29,8 @@ function CategoriesPageView() {
   const [showArchive, setShowArchive] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [name, setName] = useState("");
+  const [prefixCode, setPrefixCode] = useState("");
+  const [prefixManuallyEdited, setPrefixManuallyEdited] = useState(false);
   const [search, setSearch] = useState("");
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
@@ -59,12 +63,16 @@ function CategoriesPageView() {
     setShowForm(false);
     setEditingId(null);
     setName("");
+    setPrefixCode("");
+    setPrefixManuallyEdited(false);
     setError("");
   }
 
   function startAdd() {
     setEditingId(null);
     setName("");
+    setPrefixCode("");
+    setPrefixManuallyEdited(false);
     setError("");
     setSuccess("");
     setShowForm(true);
@@ -72,7 +80,9 @@ function CategoriesPageView() {
 
   function startEdit(category: Category) {
     setEditingId(category.category_id);
-    setName(category.name);
+    setName(category.name ?? "");
+    setPrefixCode(category.prefixCode ?? "");
+    setPrefixManuallyEdited(true);
     setError("");
     setSuccess("");
     setShowForm(true);
@@ -81,8 +91,8 @@ function CategoriesPageView() {
   function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
     if (busy || saveConfirmOpen) return;
-    if (!name.trim()) {
-      setError("Category name is required.");
+    if (!name.trim() || !prefixCode.trim()) {
+      setError(!name.trim() ? "Category name is required." : "Prefix code is required.");
       return;
     }
     setError("");
@@ -97,6 +107,7 @@ function CategoriesPageView() {
     try {
       const data = {
         name: name.trim(),
+        prefixCode: prefixCode.trim().toUpperCase(),
       };
       if (editingId) await updateCategory(editingId, data);
       else await createCategory(data);
@@ -165,7 +176,7 @@ function CategoriesPageView() {
 
   const filteredCategories = useMemo(() => {
     const term = search.trim().toLocaleLowerCase();
-    return term ? categories.filter((category) => category.name.toLocaleLowerCase().includes(term)) : categories;
+    return term ? categories.filter((category) => category.name.toLocaleLowerCase().includes(term) || (category.prefixCode ?? "").toLocaleLowerCase().includes(term)) : categories;
   }, [categories, search]);
 
   return (
@@ -194,7 +205,11 @@ function CategoriesPageView() {
           <div className="grid gap-4 md:grid-cols-2">
             <label className="flex flex-col gap-1">
               <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Category Name</span>
-              <input autoFocus required className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-slate-900" value={name} onChange={(event) => setName(event.target.value)} />
+              <input autoFocus required className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-slate-900" value={name ?? ""} onChange={(event) => { const value = event.target.value; setName(value); if (!prefixManuallyEdited) setPrefixCode(suggestCategoryPrefix(value)); }} />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Prefix Code</span>
+              <input required maxLength={10} placeholder="e.g., CYL" className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 uppercase text-slate-900" value={prefixCode ?? ""} onChange={(event) => { setPrefixManuallyEdited(true); setPrefixCode(event.target.value.replace(/[^a-z0-9]/gi, "").slice(0, 10).toUpperCase()); }} />
             </label>
           </div>
           {error ? <p role="alert" className="mt-3 text-sm text-red-600">{error}</p> : null}
@@ -207,9 +222,10 @@ function CategoriesPageView() {
 
       {!showForm && error ? <p role="alert" className="mb-4 rounded-lg bg-red-50 px-4 py-3 text-sm font-medium text-red-600">{error}</p> : null}
 
+      {!showForm ? <>
       <label className="mb-4 block max-w-md">
         <span className="sr-only">Search categories</span>
-        <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search categories by name..." className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
+        <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search categories by name or prefix..." className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
       </label>
 
       <div className="overflow-x-auto rounded-2xl border border-[#e2e8f0] bg-white">
@@ -217,18 +233,20 @@ function CategoriesPageView() {
           <thead className="bg-[#f1f5f9] text-slate-500">
             <tr>
               <th className="px-4 py-3">Category Name</th>
+              <th className="px-4 py-3">Prefix Code</th>
               <th className="px-4 py-3">Products</th>
               <th className="px-4 py-3">Actions</th>
             </tr>
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan={3} className="px-4 py-6 text-center text-slate-500">Loading…</td></tr>
+              <tr><td colSpan={4} className="px-4 py-6 text-center text-slate-500">Loading…</td></tr>
             ) : filteredCategories.length === 0 ? (
-              <tr><td colSpan={3} className="px-4 py-6 text-center text-slate-500">{search ? "No matching categories." : "No categories yet."}</td></tr>
+              <tr><td colSpan={4} className="px-4 py-6 text-center text-slate-500">{search ? "No matching categories." : "No categories yet."}</td></tr>
             ) : filteredCategories.map((category) => (
               <tr key={category.category_id} className="border-t border-[#e2e8f0]">
                 <td className="px-4 py-3 font-medium">{category.name}</td>
+                <td className="px-4 py-3"><span className="rounded-md bg-blue-50 px-2 py-1 text-xs font-bold tracking-wide text-blue-700">{category.prefixCode ?? "—"}</span></td>
                 <td className="px-4 py-3 tabular-nums">{category.product_count}</td>
                 <td className="px-4 py-3">
                   <div className="flex gap-2">
@@ -241,6 +259,7 @@ function CategoriesPageView() {
           </tbody>
         </table>
       </div>
+      </> : null}
 
       <ConfirmDialog
         open={saveConfirmOpen}
@@ -283,11 +302,12 @@ function CategoriesPageView() {
             {archiveError && !archiveTarget ? <p role="alert" className="mt-4 text-sm text-red-600">{archiveError}</p> : null}
             <div className="mt-4 overflow-x-auto rounded-xl border border-slate-200">
               <table className="min-w-full text-left text-sm">
-                <thead className="bg-slate-50 text-slate-500"><tr><th className="px-4 py-3">Category Name</th><th className="px-4 py-3">Products</th><th className="px-4 py-3">Action</th></tr></thead>
+                <thead className="bg-slate-50 text-slate-500"><tr><th className="px-4 py-3">Category Name</th><th className="px-4 py-3">Prefix Code</th><th className="px-4 py-3">Products</th><th className="px-4 py-3">Action</th></tr></thead>
                 <tbody>
-                  {archiveLoading ? <tr><td colSpan={3} className="px-4 py-6 text-center text-slate-500">Loading archive…</td></tr> : archivedCategories.length === 0 ? <tr><td colSpan={3} className="px-4 py-6 text-center text-slate-500">No archived categories.</td></tr> : archivedCategories.map((category) => (
+                  {archiveLoading ? <tr><td colSpan={4} className="px-4 py-6 text-center text-slate-500">Loading archive…</td></tr> : archivedCategories.length === 0 ? <tr><td colSpan={4} className="px-4 py-6 text-center text-slate-500">No archived categories.</td></tr> : archivedCategories.map((category) => (
                     <tr key={category.category_id} className="border-t border-slate-100">
                       <td className="px-4 py-3 font-medium text-slate-900">{category.name}</td>
+                      <td className="px-4 py-3"><span className="rounded-md bg-blue-50 px-2 py-1 text-xs font-bold text-blue-700">{category.prefixCode ?? "—"}</span></td>
                       <td className="px-4 py-3 tabular-nums">{category.product_count}</td>
                       <td className="px-4 py-3"><button type="button" disabled={restoreBusyId === category.category_id} onClick={() => { setArchiveError(""); setRestoreTarget(category); }} className="rounded-md border border-emerald-200 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50">Restore</button></td>
                     </tr>

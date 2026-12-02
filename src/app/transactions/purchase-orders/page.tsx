@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { listSuppliers } from "@/utils/api-services/supplierService";
 import { listProducts } from "@/utils/api-services/productService";
 import { listCategories } from "@/utils/api-services/categoryService";
@@ -12,6 +12,7 @@ import {
   updatePurchaseOrder,
 } from "@/utils/api-services/purchaseOrderService";
 import ConfirmDialog from "@/components/ConfirmDialog";
+import DatePicker from "@/components/DatePicker";
 import Pagination, { clampPage, pageSlice } from "@/components/Pagination";
 import {
   PURCHASE_ORDER_STATUS_FILTERS,
@@ -21,9 +22,11 @@ import {
   type PurchaseOrderStatusFilter,
 } from "@/components/PurchaseOrderStatus";
 import { useSession } from "@/context/SessionContext";
-import { peso } from "@/lib/format";
+import { formatDateMDY, formatDateTimeMDY, peso } from "@/lib/format";
 import { purchaseOrderBaseProductName, purchaseOrderLineKey, purchaseOrderVariantName } from "@/lib/purchaseOrderLineKey";
 import { todayInManila } from "@/lib/dateOnly";
+import { useShiftXReportStatus } from "@/hooks/useShiftXReportStatus";
+import { X_REPORT_MUTATION_LOCK_MESSAGE } from "@/lib/xReportLock";
 
 type Line = {
   product_id: number;
@@ -52,6 +55,7 @@ type Product = {
   category: string;
   uom: string;
   base_price: number;
+  last_unit_cost?: number | null;
 };
 
 type Category = { category_id: number; code: string; name: string };
@@ -73,6 +77,7 @@ type PO = {
     product: { name: string; sku: string; category: string; uom: string };
     quantity: number;
     unit_cost: number;
+    expected_total?: number | null;
   }[];
 };
 
@@ -97,12 +102,13 @@ const emptyLine: Line = {
 
 function formatDeliveryDate(value: string | null | undefined) {
   if (!value) return "—";
-  const [year, month, day] = value.slice(0, 10).split("-").map(Number);
-  return new Date(year, month - 1, day).toLocaleDateString();
+  return formatDateMDY(value.slice(0, 10));
 }
 
 function PurchaseOrdersPageView() {
   const { user } = useSession();
+  const { loaded: shiftStatusLoaded, failed: shiftStatusFailed, xReportGenerated } = useShiftXReportStatus();
+  const mutationsLocked = !shiftStatusLoaded || shiftStatusFailed || xReportGenerated;
   const [orders, setOrders] = useState<PO[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
@@ -111,6 +117,8 @@ function PurchaseOrdersPageView() {
   const [supplierId, setSupplierId] = useState("");
   const [estimatedDeliveryDate, setEstimatedDeliveryDate] = useState("");
   const [lines, setLines] = useState<Line[]>([{ ...emptyLine }]);
+  const [restockQueue, setRestockQueue] = useState<Line[]>([]);
+  const [supplierFilterNotice, setSupplierFilterNotice] = useState("");
   const [pendingLineRemoval, setPendingLineRemoval] = useState<PendingLineRemoval | null>(null);
   const [activeProductLine, setActiveProductLine] = useState<number | null>(null);
   const [activeCategoryLine, setActiveCategoryLine] = useState<number | null>(null);
@@ -132,6 +140,16 @@ function PurchaseOrdersPageView() {
   const [cancelTarget, setCancelTarget] = useState<PO | null>(null);
   const [saving, setSaving] = useState(false);
   const minimumDeliveryDate = todayInManila();
+  const restockPrefillHandled = useRef(false);
+
+  useEffect(() => {
+    if (!xReportGenerated) return;
+    setShowForm(false);
+    setConfirmOpen(false);
+    setConfirmTarget(null);
+    setCancelTarget(null);
+    setDiscardConfirmOpen(false);
+  }, [xReportGenerated]);
 
   useEffect(() => {
     if (!pendingLineRemoval) return;
@@ -176,6 +194,42 @@ function PurchaseOrdersPageView() {
       setProducts(productData);
       setCategories(categoryData.filter((category: Category & { status?: string }) => !category.status || category.status === "active"));
       setPage(1);
+      const restockProductIds = [...new Set(
+        new URLSearchParams(window.location.search)
+          .getAll("restockProductId")
+          .map(Number)
+          .filter((id) => Number.isInteger(id) && id > 0),
+      )];
+      if (!restockPrefillHandled.current && restockProductIds.length > 0) {
+        const restockLines = restockProductIds.flatMap((productId) => {
+          const product = productData.find((candidate: Product) => candidate.product_id === productId);
+          if (!product) return [];
+          const category = categoryData.find((candidate: Category) => candidate.code === product.category);
+          const family = purchaseOrderBaseProductName(product);
+          const unitCost = Number(product.last_unit_cost ?? product.base_price);
+          return [{
+            ...emptyLine,
+            product_id: product.product_id,
+            product_code: product.sku,
+            product_family: family,
+            product_search: family,
+            category_code: product.category,
+            category_search: category?.name ?? product.category,
+            variant_search: purchaseOrderVariantName(product),
+            quantity: "",
+            unit_cost: unitCost > 0 ? unitCost.toFixed(2) : "",
+          }];
+        });
+        if (restockLines.length > 0) {
+          setRestockQueue(restockLines);
+          setLines(restockLines);
+          setShowForm(true);
+          restockPrefillHandled.current = true;
+          const url = new URL(window.location.href);
+          url.searchParams.delete("restockProductId");
+          window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
+        }
+      }
     });
     return () => {
       active = false;
@@ -266,8 +320,8 @@ function PurchaseOrdersPageView() {
       category_search: product ? categoryName(product.category) : "",
       variant_search: product ? selectedVariantLabel(product) : "",
       unit_cost:
-        productId > 0 && product && Number(product.base_price) > 0
-          ? Number(product.base_price).toFixed(2)
+        productId > 0 && product && Number(product.last_unit_cost ?? product.base_price) > 0
+          ? Number(product.last_unit_cost ?? product.base_price).toFixed(2)
           : "",
     });
     setActiveUomLine(null);
@@ -303,7 +357,10 @@ function PurchaseOrdersPageView() {
   const filledLines = lines.filter((l) => l.product_id > 0);
   const selectedSupplier = suppliers.find((supplier) => String(supplier.supplier_id) === supplierId);
   const supplierProductIds = new Set((selectedSupplier?.suppliedProducts ?? []).map((product) => product.product_id));
-  const supplierProducts = products.filter((product) => supplierProductIds.has(product.product_id));
+  const hasSupplierProductMapping = suppliers.some((supplier) => supplier.suppliedProducts.length > 0);
+  const supplierProducts = hasSupplierProductMapping
+    ? products.filter((product) => supplierProductIds.has(product.product_id))
+    : products;
   const confirmationSupplierProducts = confirmTarget
     ? products.filter((product) => suppliers.find((supplier) => supplier.supplier_id === confirmTarget.supplier_id)?.suppliedProducts.some((item) => item.product_id === product.product_id))
     : [];
@@ -317,6 +374,10 @@ function PurchaseOrdersPageView() {
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError("");
+    if (mutationsLocked) {
+      setError(X_REPORT_MUTATION_LOCK_MESSAGE);
+      return;
+    }
 
     if (!supplierId) {
       setError("Choose a supplier first.");
@@ -330,10 +391,15 @@ function PurchaseOrdersPageView() {
       setError("Add at least one product.");
       return;
     }
+    if (filledLines.some((line) => !Number.isInteger(Number(line.quantity)) || Number(line.quantity) <= 0)) {
+      setError("Enter a positive whole quantity for each restock item.");
+      return;
+    }
     setConfirmOpen(true);
   }
 
   async function confirmCreate() {
+    if (mutationsLocked) { setError(X_REPORT_MUTATION_LOCK_MESSAGE); setConfirmOpen(false); return; }
     setError("");
     setSaving(true);
     try {
@@ -347,10 +413,15 @@ function PurchaseOrdersPageView() {
           unit_cost: Number(l.unit_cost || 0),
         })),
       });
-      setShowForm(false);
+      const orderedProductIds = new Set(filledLines.map((line) => line.product_id));
+      const remainingRestockLines = restockQueue
+        .filter((line) => !orderedProductIds.has(line.product_id))
+        .map((line) => ({ ...line, quantity: "" }));
+      setRestockQueue(remainingRestockLines);
+      setLines(remainingRestockLines.length > 0 ? remainingRestockLines : [{ ...emptyLine }]);
       setSupplierId("");
       setEstimatedDeliveryDate("");
-      setLines([{ ...emptyLine }]);
+      setSupplierFilterNotice("");
       setConfirmOpen(false);
       load();
     } catch (err) {
@@ -363,6 +434,7 @@ function PurchaseOrdersPageView() {
   }
 
   async function confirmCancel() {
+    if (mutationsLocked) { setError(X_REPORT_MUTATION_LOCK_MESSAGE); setCancelTarget(null); return; }
     if (!cancelTarget) return;
     setSaving(true);
     try {
@@ -379,6 +451,7 @@ function PurchaseOrdersPageView() {
   }
 
   async function confirmOrder() {
+    if (mutationsLocked) { setError(X_REPORT_MUTATION_LOCK_MESSAGE); return; }
     if (!confirmTarget) return;
     const items = confirmLines.map((line) => ({
       item_id: line.item_id,
@@ -404,6 +477,7 @@ function PurchaseOrdersPageView() {
   }
 
   async function confirmViewedOrder() {
+    if (mutationsLocked) { setError(X_REPORT_MUTATION_LOCK_MESSAGE); return; }
     if (!viewing) return;
     const items = viewing.items.map((item) => ({
       item_id: item.id,
@@ -430,6 +504,7 @@ function PurchaseOrdersPageView() {
   }
 
   function openEditableOrderModal(order: PO, mode: "view" | "create" = "create") {
+    if (mode !== "view" && mutationsLocked) { setError(X_REPORT_MUTATION_LOCK_MESSAGE); return; }
     setError("");
     setViewing(null);
     setConfirmModalMode(mode);
@@ -501,7 +576,7 @@ function PurchaseOrdersPageView() {
       category_code: product.category,
       category_search: categoryName(product.category),
       variant_search: productVariantLabel(product),
-      unit_cost: Number(product.base_price).toFixed(2),
+      unit_cost: Number(product.last_unit_cost ?? product.base_price).toFixed(2),
     });
     setActiveConfirmDropdown(null);
   }
@@ -518,13 +593,14 @@ function PurchaseOrdersPageView() {
     const unitCost = Number(line.unit_cost);
     return sum + (Number.isFinite(quantity) ? quantity : 0) * (Number.isFinite(unitCost) ? unitCost : 0);
   }, 0);
-  const canEditIssuedOrder = Boolean(confirmTarget?.status === "issued");
-  const confirmationPayload = confirmLines.map(({ item_id, product_id, quantity, unit_cost }) => ({ item_id: item_id > 0 ? item_id : null, product_id, quantity: Number(quantity), unit_cost: Number(unit_cost) }));
+  const canEditIssuedOrder = Boolean(confirmTarget?.status === "issued") && !mutationsLocked;
+  const confirmationPayload = confirmLines.map(({ item_id, product_id, quantity, unit_cost }) => ({ item_id: item_id > 0 ? item_id : null, product_id, quantity: Number(quantity), unit_cost: Number(unit_cost), expected_total: Number(quantity) * Number(unit_cost) }));
   const currentConfirmationSignature = JSON.stringify(confirmationPayload);
   const confirmationDirty = currentConfirmationSignature !== confirmBaseline;
   const confirmationInvalid = confirmationPayload.length === 0 || confirmationPayload.some((item) => !Number.isInteger(item.product_id) || item.product_id < 1 || !Number.isInteger(item.quantity) || item.quantity < 1 || !Number.isFinite(item.unit_cost) || item.unit_cost < 0);
 
   async function saveIssuedOrder() {
+    if (mutationsLocked) { setError(X_REPORT_MUTATION_LOCK_MESSAGE); return; }
     if (!confirmTarget || !canEditIssuedOrder) return;
     if (confirmationInvalid) {
       setError("Add at least one line and choose a product, category, and UOM / size with a positive whole-number quantity and non-negative unit price for every line.");
@@ -598,19 +674,32 @@ function PurchaseOrdersPageView() {
           </p>
           <h1 className="text-3xl font-semibold uppercase">Purchase Orders</h1>
         </div>
+        {xReportGenerated ? <p role="status" className="basis-full rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">{X_REPORT_MUTATION_LOCK_MESSAGE} Purchase order changes, confirmations, receipts, and cancellations are unavailable.</p> : null}
+        {shiftStatusFailed ? <p role="alert" className="basis-full rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">Shift status could not be verified. Purchase order actions are temporarily unavailable.</p> : null}
         <button
           type="button"
+          disabled={mutationsLocked}
           onClick={() => {
-            if (!showForm) setEstimatedDeliveryDate("");
-            setShowForm((v) => !v);
+            if (mutationsLocked) { setError(X_REPORT_MUTATION_LOCK_MESSAGE); return; }
+            if (showForm) {
+              setRestockQueue([]);
+              setSupplierFilterNotice("");
+              setLines([{ ...emptyLine }]);
+              setSupplierId("");
+              setEstimatedDeliveryDate("");
+              setShowForm(false);
+            } else {
+              setEstimatedDeliveryDate("");
+              setShowForm(true);
+            }
           }}
-          className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700"
+          className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {showForm ? "Close" : "Create PO"}
+          {!shiftStatusLoaded ? "Checking Shift…" : xReportGenerated ? "PO Actions Locked" : showForm ? "Close" : "Create PO"}
         </button>
       </div>
 
-      {showForm ? (
+      {showForm && !mutationsLocked ? (
         <form
           onSubmit={handleSubmit}
           className="mb-6 rounded-2xl border border-[#e2e8f0] bg-[#ffffff] p-5"
@@ -620,15 +709,30 @@ function PurchaseOrdersPageView() {
               <span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Supplier</span>
               <select
                 required
-                className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-slate-900"
+                className="w-full"
                 value={supplierId}
                 onChange={(e) => {
-                  setSupplierId(e.target.value);
-                  setLines([{ ...emptyLine }]);
+                  const nextSupplierId = e.target.value;
+                  setSupplierId(nextSupplierId);
                   setActiveProductLine(null);
                   setActiveCategoryLine(null);
                   setActiveUomLine(null);
                   setDuplicateWarning("");
+                  setSupplierFilterNotice("");
+                  if (!nextSupplierId || !hasSupplierProductMapping) return;
+
+                  const supplier = suppliers.find((candidate) => String(candidate.supplier_id) === nextSupplierId);
+                  const coveredIds = new Set((supplier?.suppliedProducts ?? []).map((item) => item.product_id));
+                  const queueIds = new Set(restockQueue.map((line) => line.product_id));
+                  const filteredRestockCount = restockQueue.filter((line) => !coveredIds.has(line.product_id)).length;
+                  const retainedNonRestockLines = lines.filter((line) => line.product_id > 0 && !queueIds.has(line.product_id) && coveredIds.has(line.product_id));
+                  const filteredNonRestockCount = lines.filter((line) => line.product_id > 0 && !queueIds.has(line.product_id) && !coveredIds.has(line.product_id)).length;
+                  const retainedRestockLines = restockQueue.filter((line) => coveredIds.has(line.product_id));
+                  const filteredCount = filteredRestockCount + filteredNonRestockCount;
+                  setLines([...retainedRestockLines, ...retainedNonRestockLines, { ...emptyLine }]);
+                  if (filteredCount > 0) {
+                    setSupplierFilterNotice(`${filteredCount} item${filteredCount === 1 ? " was" : "s were"} moved to the pending restock queue because ${supplier?.name ?? "this supplier"} does not supply them.`);
+                  }
                 }}
               >
                 <option value="">Select supplier</option>
@@ -637,13 +741,11 @@ function PurchaseOrdersPageView() {
             </label>
             <label className="block">
               <span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Estimated Delivery</span>
-              <input
-                type="date"
+              <DatePicker
                 required
                 min={minimumDeliveryDate}
                 value={estimatedDeliveryDate}
-                onChange={(event) => {
-                  const value = event.target.value;
+                onChange={(value) => {
                   if (value && value < minimumDeliveryDate) {
                     setError("Estimated delivery date must be today or later.");
                     return;
@@ -656,12 +758,18 @@ function PurchaseOrdersPageView() {
             </label>
           </div>
 
+          {supplierFilterNotice ? (
+            <p role="status" className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+              {supplierFilterNotice} They will remain in the restock queue for the next purchase order.
+            </p>
+          ) : null}
+
           <div className="mb-2 grid min-w-[1160px] grid-cols-[minmax(0,2.5fr)_minmax(0,1.5fr)_minmax(0,2fr)_minmax(0,1fr)_minmax(0,2fr)_minmax(0,2fr)_minmax(0,1fr)] items-center gap-3 px-1 text-xs font-semibold uppercase tracking-wide text-slate-500">
             <span>PRODUCT</span>
             <span>CATEGORY</span>
             <span>UOM / SIZE</span>
             <span>QTY</span>
-            <span className="text-right">UNIT PRICE (₱)</span>
+            <span className="text-right">UNIT COST (₱)</span>
             <span className="text-right">AMOUNT (₱)</span>
             <span>ACTION</span>
           </div>
@@ -872,7 +980,7 @@ function PurchaseOrdersPageView() {
               </label>
 
               <label className="min-w-0">
-                <span className="sr-only">Unit Price (₱)</span>
+                <span className="sr-only">Unit Cost (₱)</span>
                 <div className="relative">
                   <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-slate-500">
                     ₱
@@ -977,7 +1085,7 @@ function PurchaseOrdersPageView() {
             ) : (
               visibleOrders.map((order) => (
                 <tr key={order.po_id} className="border-t border-[#e2e8f0]">
-                  <td className="break-words px-2 py-3">{new Date(order.order_date).toLocaleDateString()}</td>
+                  <td className="break-words px-2 py-3">{formatDateMDY(order.order_date)}</td>
                   <td className="px-4 py-3 text-slate-900">
                     {order.reference_no || `#${order.po_id}`}
                   </td>
@@ -997,7 +1105,7 @@ function PurchaseOrdersPageView() {
                       >
                         View
                       </button>
-                      {user?.role === "admin" && order.status === "issued" ? (
+                      {user?.role === "admin" && order.status === "issued" && !mutationsLocked ? (
                         <button
                           type="button"
                           onClick={() => openReadOnlyOrderModal(order)}
@@ -1100,7 +1208,7 @@ function PurchaseOrdersPageView() {
                       <th className="whitespace-nowrap px-2 py-2">Category</th>
                       <th className="whitespace-nowrap px-2 py-2">UOM / Size</th>
                        <th className="whitespace-nowrap px-2 py-2 text-right">Quantity</th>
-                       <th className="whitespace-nowrap px-2 py-2 text-right">Unit Price (₱)</th>
+                       <th className="whitespace-nowrap px-2 py-2 text-right">Unit Cost (₱)</th>
                       <th className="whitespace-nowrap px-2 py-2 text-right">Amount (₱)</th>
                     </tr>
                   </thead>
@@ -1160,14 +1268,14 @@ function PurchaseOrdersPageView() {
               <div className="grid gap-4 border-b border-slate-200 py-5 text-sm sm:grid-cols-2">
                 <div><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Supplier</p><p className="mt-1 font-medium text-slate-900">{confirmTarget.supplier.name}</p></div>
                 <div><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Purchaser</p><p className="mt-1 font-medium text-slate-900">{user?.full_name || "—"}</p></div>
-                <div><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Date &amp; Time of Purchase</p><p className="mt-1 font-medium text-slate-900">{new Date(confirmTarget.order_date).toLocaleString()}</p></div>
+                <div><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Date &amp; Time of Purchase</p><p className="mt-1 font-medium text-slate-900">{formatDateTimeMDY(confirmTarget.order_date)}</p></div>
                 <div><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Estimated Delivery</p><p className="mt-1 font-medium text-slate-900">{formatDeliveryDate(confirmTarget.estimated_delivery)}</p></div>
               </div>
 
               <div className="overflow-visible pt-5">
                 <div className="w-full">
                   <div className="grid min-w-0 grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)_minmax(0,1.3fr)_minmax(56px,0.6fr)_minmax(0,1fr)_minmax(0,1fr)_32px] items-center gap-2 border-b border-slate-200 pb-3 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-                    <span>PRODUCT</span><span>CATEGORY</span><span>UOM / SIZE</span><span className="text-right">QTY</span><span className="text-right">UNIT PRICE (₱)</span><span className="text-right">AMOUNT (₱)</span><span className="text-center">ACTION</span>
+                    <span>PRODUCT</span><span>CATEGORY</span><span>UOM / SIZE</span><span className="text-right">QTY</span><span className="text-right">UNIT COST (₱)</span><span className="text-right">AMOUNT (₱)</span><span className="text-center">ACTION</span>
                   </div>
                   {confirmLines.map((line) => {
                     const itemKey = line.item_id;
@@ -1203,7 +1311,7 @@ function PurchaseOrdersPageView() {
                             {activeConfirmDropdown === uomKey && line.category_code && (confirmModalMode === "create" || canEditIssuedOrder) ? <div id={`confirm-options-${uomKey}`} role="listbox" className="absolute left-0 top-full z-50 mt-1 max-h-52 w-64 overflow-y-auto rounded-md border border-slate-200 bg-white py-1 shadow-xl">{matchingProducts.map((product) => <button key={product.product_id} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => selectConfirmationProduct(itemKey, product)} className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm hover:bg-blue-50"><span>{productVariantLabel(product)}</span><span className="text-xs text-slate-500">{product.sku}</span></button>)}</div> : null}
                           </div>
                         <span className="text-right tabular-nums"><input aria-label="Quantity" disabled={confirmModalMode === "view" && !canEditIssuedOrder} type="number" min="1" step="1" value={line.quantity} onChange={(event) => updateConfirmationLine(itemKey, { quantity: event.target.value })} className="no-print w-full rounded-md border border-slate-300 px-2 py-2 text-right tabular-nums" /><span className="print-only">{line.quantity}</span></span>
-                        <span aria-label="Unit price" className="text-right tabular-nums"><span className="no-print">{peso(unitPrice)}</span><span className="print-only">{peso(unitPrice)}</span></span>
+                        <span className="text-right tabular-nums"><input aria-label="Unit Cost (₱)" disabled={confirmModalMode === "view" && !canEditIssuedOrder} type="number" min="0" step="0.01" value={line.unit_cost} onChange={(event) => updateConfirmationLine(itemKey, { unit_cost: event.target.value })} className="no-print w-full rounded-md border border-slate-300 px-2 py-2 text-right tabular-nums disabled:border-transparent disabled:bg-transparent" /><span className="print-only">{peso(unitPrice)}</span></span>
                         <span className="text-right font-medium tabular-nums">{peso((Number.isFinite(quantity) ? quantity : 0) * (Number.isFinite(unitPrice) ? unitPrice : 0))}</span>
                         <button type="button" aria-label="Remove item" title="Remove item" disabled={confirmLines.length <= 1 || (confirmModalMode === "view" && !canEditIssuedOrder)} onClick={() => requestConfirmationLineRemoval(itemKey)} className="no-print mx-auto flex h-8 w-8 items-center justify-center rounded-md border border-slate-300 text-slate-600 hover:border-red-400 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40">×</button>
                       </div>
@@ -1315,7 +1423,7 @@ function PurchaseOrdersPageView() {
                   <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                     Date &amp; Time of Purchase
                   </p>
-                  <p>{new Date(viewing.order_date).toLocaleString()}</p>
+                  <p>{formatDateTimeMDY(viewing.order_date)}</p>
                 </div>
                 <div>
                   <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
@@ -1335,7 +1443,7 @@ function PurchaseOrdersPageView() {
                       <th className="w-[17%] pb-2 pr-3">Category</th>
                       <th className="w-[14%] pb-2 pr-3">UOM / Size</th>
                       <th className="w-[9%] pb-2 text-right">Qty</th>
-                      <th className="w-[18%] pb-2 text-right whitespace-nowrap">Unit Price (₱)</th>
+                      <th className="w-[18%] pb-2 text-right whitespace-nowrap">Unit Cost (₱)</th>
                       <th className="w-[18%] pb-2 text-right whitespace-nowrap">Amount</th>
                     </tr>
                   </thead>
@@ -1352,7 +1460,7 @@ function PurchaseOrdersPageView() {
                           {peso(Number(item.unit_cost))}
                         </td>
                         <td className="whitespace-nowrap py-2 text-right tabular-nums">
-                          {peso(item.quantity * Number(item.unit_cost))}
+                          {peso(Number(item.expected_total ?? item.quantity * Number(item.unit_cost)))}
                         </td>
                       </tr>
                     ))}
@@ -1374,7 +1482,7 @@ function PurchaseOrdersPageView() {
 
             {error ? <p role="alert" className="border-t border-red-100 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p> : null}
             <div className="no-print flex flex-wrap items-center justify-between gap-2 border-t border-[#e2e8f0] p-4">
-              {user?.role === "admin" && viewing.status === "issued" ? (
+              {user?.role === "admin" && viewing.status === "issued" && !mutationsLocked ? (
                 <button
                   type="button"
                   onClick={() => setCancelTarget(viewing)}
@@ -1392,7 +1500,7 @@ function PurchaseOrdersPageView() {
                 >
                   Close
                 </button>
-                {user?.role === "admin" && viewing.status === "issued" ? (
+                {user?.role === "admin" && viewing.status === "issued" && !mutationsLocked ? (
                   <button
                     type="button"
                     onClick={confirmViewedOrder}

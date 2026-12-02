@@ -41,14 +41,24 @@ export function generateGcashReference() {
  * says what the item is at a glance; the number is the row id, which keeps it
  * unique without a separate counter.
  */
-export function buildProductCode(categoryCode: string, productId: number, isCylinder = false) {
+export function buildProductCode(categoryCode: string, productId: number, isCylinder = false, categoryPrefix?: string) {
   const normalizedCategory = String(categoryCode || "").trim().toLowerCase();
-  const prefix = isCylinder || normalizedCategory === "lpg" || normalizedCategory === "cylinder"
-    ? "LPG"
+  const prefix = categoryPrefix?.trim().toUpperCase() || (isCylinder || normalizedCategory === "lpg" || normalizedCategory === "cylinder"
+    ? "CYL"
     : normalizedCategory === "appliance"
       ? "APP"
       : normalizedCategory === "accessory"
         ? "ACC"
-        : normalizedCategory.replace(/[^a-z]/g, "").slice(0, 3).toUpperCase() || "GEN";
+        : normalizedCategory.replace(/[^a-z]/g, "").slice(0, 3).toUpperCase() || "GEN");
   return `${prefix}-${String(productId).padStart(5, "0")}`;
+}
+
+/** Replaces a product code's category segment while preserving its suffix. */
+export function applyCategoryProductPrefix(prefixCode: string, productCode: string, productId: number) {
+  const prefix = prefixCode.trim().toUpperCase();
+  const separator = productCode.indexOf("-");
+  const suffix = separator >= 0
+    ? productCode.slice(separator + 1)
+    : String(productId).padStart(5, "0");
+  return `${prefix}-${suffix}`;
 }

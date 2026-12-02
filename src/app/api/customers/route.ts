@@ -4,6 +4,7 @@ import { AuthError, requireAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
 import { serialize } from "@/lib/serialize";
 import { isValidContactNumber } from "@/lib/validation";
+import { rejectMutationAfterXReport } from "@/lib/shiftMutationGuard";
 
 export async function GET(req: NextRequest) {
   try {
@@ -41,6 +42,8 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const session = requireAuth(req);
+    const lockResponse = await rejectMutationAfterXReport(session.user_id);
+    if (lockResponse) return lockResponse;
     const body = await req.json();
     if (!isValidContactNumber(body.phone)) {
       return NextResponse.json({ error: "Contact number must contain 7 to 11 digits." }, { status: 400 });

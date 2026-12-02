@@ -1,7 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { useSession } from "@/context/SessionContext";
+import Link from "next/link";
+import { formatDateMDY, formatDateTimeMDY } from "@/lib/format";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import {
   closeCashSession,
@@ -23,6 +26,7 @@ type Transaction = {
   cash_received: number | null;
   change_amount: number | null;
 };
+type DailyLock = { date: string; sessionId: number; report: Record<string, unknown> | null } | null;
 
 const CASH_DENOMINATIONS = [1000, 500, 200, 100, 50, 20, 10, 5, 1, 0.01];
 type DenominationCounts = Record<number, string>;
@@ -90,9 +94,11 @@ function DenominationCounter({
 
 export default function CashManagementPage() {
   const { user } = useSession();
+  const router = useRouter();
   const [openSession, setOpenSession] = useState<CashSession | null>(null);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [beginningBalanceInput, setBeginningBalanceInput] = useState("");
+  const [dailyLock, setDailyLock] = useState<DailyLock>(null);
+  const [beginningBalanceInput, setBeginningBalanceInput] = useState("3000.00");
   const [countedDenominations, setCountedDenominations] = useState<DenominationCounts>(emptyDenominations);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -103,10 +109,17 @@ export default function CashManagementPage() {
 
   async function load() {
     setLoading(true);
+    setError("");
     try {
       const data = await getCashSessionStatus();
-      setOpenSession(data.openSession);
-      setTransactions(data.transactions);
+      setOpenSession((data.openSession ?? data.session ?? null) as CashSession | null);
+      setTransactions(Array.isArray(data.transactions) ? data.transactions as Transaction[] : []);
+      setDailyLock((data.dailyLock ?? null) as DailyLock);
+    } catch (err) {
+      setOpenSession(null);
+      setTransactions([]);
+      setDailyLock(null);
+      setError(err instanceof Error ? err.message : "Failed to load cash session.");
     } finally {
       setLoading(false);
     }
@@ -126,10 +139,14 @@ export default function CashManagementPage() {
     setError("");
     setOpening(true);
     try {
-      await openCashSession(Number(beginningBalanceInput) || 0);
-      setBeginningBalanceInput("");
+      await openCashSession(Number(beginningBalanceInput));
+      setBeginningBalanceInput("3000.00");
       setConfirmOpen(false);
       await load();
+      if (user?.role?.toLowerCase() === "cashier") {
+        router.push("/transactions/pos");
+        router.refresh();
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to open shift");
       setConfirmOpen(false);
@@ -163,7 +180,9 @@ export default function CashManagementPage() {
       );
       setCountedDenominations(emptyDenominations());
       setConfirmClose(false);
-      load();
+      await load();
+      router.push("/transactions/xz-reports");
+      router.refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to close shift");
       setConfirmClose(false);
@@ -189,8 +208,8 @@ export default function CashManagementPage() {
     ? `-${pesoMoney(Math.abs(variance))}`
     : `${variance > 0 ? "+" : ""}${pesoMoney(variance)}`;
   const sessionDateTime = openSession?.opened_at
-    ? new Date(openSession.opened_at).toLocaleString()
-    : new Date().toLocaleString();
+    ? formatDateTimeMDY(openSession.opened_at)
+    : formatDateTimeMDY(new Date());
 
   function printSummary() {
     const printNode = document.getElementById("cash-session-print");
@@ -206,7 +225,7 @@ export default function CashManagementPage() {
           <p className="text-sm uppercase tracking-[0.3em] text-blue-600">Transactions</p>
           <h1 className="text-3xl font-semibold uppercase">Cash Management</h1>
           <p className="mt-1 text-sm text-slate-500">
-            SESSION: {new Date().toLocaleDateString()} · {user?.full_name}
+            SESSION: {formatDateMDY(new Date())} · {user?.full_name}
           </p>
         </div>
         <span
@@ -225,12 +244,19 @@ export default function CashManagementPage() {
       ) : (
         <>
           <div className="mb-6 rounded-2xl border border-[#e2e8f0] bg-[#ffffff] p-5">
-            {openSession ? (
+            {dailyLock ? (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-900">
+                <p className="font-semibold">Your shift ended for today ({formatDateMDY(dailyLock.date)}).</p>
+                <p className="mt-1 text-sm">Cashier operations reset tomorrow. Your X-Report remains available to view, sign, and print.</p>
+                <Link href="/transactions/xz-reports" className="mt-3 inline-flex rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">View X-Report</Link>
+              </div>
+            ) : openSession ? (
               <form onSubmit={handleClose} className="space-y-4">
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                   <div className="rounded-xl bg-slate-50 p-3">
                     <p className="text-xs font-medium text-slate-500">Expected Cash</p>
                     <p className="mt-1 text-lg font-bold tabular-nums text-slate-900">{pesoMoney(expectedCash)}</p>
+                    <p className="mt-1 text-[10px] text-slate-500">Beginning balance + cash POS and completed delivery collections; excludes GCash.</p>
                   </div>
                   <div className="rounded-xl bg-slate-50 p-3">
                     <p className="text-xs font-medium text-slate-500">Actual Cash Counted</p>
@@ -290,7 +316,7 @@ export default function CashManagementPage() {
 
           <div className="overflow-x-auto rounded-2xl border border-[#e2e8f0] bg-[#ffffff]">
             <p className="border-b border-[#e2e8f0] px-4 py-4 text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Shift Transactions
+              Shift Transactions · Session #{openSession?.session_id ?? "—"}
             </p>
             <table className="min-w-full text-left text-sm">
               <thead className="bg-[#f1f5f9] text-slate-500">
@@ -391,7 +417,7 @@ export default function CashManagementPage() {
         <h2 className="mb-3 text-lg font-bold">Shift Reconciliation</h2>
         <div className="grid grid-cols-4 gap-3">
           <PrintMetric label="Beginning Balance" value={pesoMoney(beginningBalance)} />
-          <PrintMetric label="Expected Cash" value={pesoMoney(expectedCash)} />
+          <PrintMetric label="Expected Cash (Beginning Balance + Shift Cash Sales / Collections)" value={pesoMoney(expectedCash)} />
           <PrintMetric label="Actual Cash Counted" value={pesoMoney(actualCashCounted)} />
           <PrintMetric label="Variance" value={varianceText} />
         </div>

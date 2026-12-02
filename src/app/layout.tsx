@@ -34,6 +34,8 @@ async function getInitialUser(): Promise<SessionUser | null> {
       username: payload.username,
       full_name: payload.full_name,
       role: payload.role,
+      must_change_password: payload.must_change_password,
+      loginAt: payload.loginAt,
     };
   } catch {
     return null;

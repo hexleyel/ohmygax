@@ -14,10 +14,23 @@ export async function getXReport() {
   return data;
 }
 
+export async function generateXReport() {
+  const res = await fetch("/api/reports/x-report", { method: "POST" });
+  const rawText = await res.text();
+  let data: any = {};
+  try { data = rawText ? JSON.parse(rawText) : {}; } catch { data = {}; }
+  if (!res.ok) throw new Error(data.error || data.message || rawText || "Failed to generate X-Report");
+  if (!rawText.trim()) throw new Error("The X-Report API returned an empty response.");
+  return data;
+}
+
 export async function generateZReport() {
   const res = await fetch("/api/reports/z-report", { method: "POST" });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Failed to generate Z report");
+  const rawText = await res.text();
+  let data: any = {};
+  try { data = rawText ? JSON.parse(rawText) : {}; } catch { data = {}; }
+  if (!res.ok) throw new Error(data.error || data.message || rawText || `Failed to generate Z report (${res.status})`);
+  if (!rawText.trim()) throw new Error("The Z-Report API returned an empty response.");
   return data;
 }
 

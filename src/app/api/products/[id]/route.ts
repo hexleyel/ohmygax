@@ -6,6 +6,7 @@ import { ConflictError, DuplicateBinLocationError } from "@/lib/errors";
 import { BIN_LOCATION_HINT, isBinLocation, normalizeBinLocation } from "@/lib/binLocations";
 import { serialize } from "@/lib/serialize";
 import { calculateMarginPct, calculateSellingPrice } from "@/lib/calc";
+import { applyCategoryProductPrefix } from "@/lib/reference";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -36,6 +37,9 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
     const existing = await db.product.findUnique({ where: { product_id } });
     if (!existing) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const category = body.category ?? existing.category;
+    const selectedCategory = await db.category.findUnique({ where: { code: String(category) } });
+    if (!selectedCategory) return NextResponse.json({ error: "Select a valid category." }, { status: 400 });
+    const sku = applyCategoryProductPrefix(selectedCategory.prefixCode, existing.sku, existing.product_id);
     const location = body.location === undefined ? existing.location : normalizeBinLocation(body.location);
     const status = body.status ?? existing.status;
     if (location && location.length > 80) {
@@ -96,6 +100,7 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
       const next = await tx.product.update({
         where: { product_id },
         data: {
+          sku,
           name: body.name ?? existing.name,
           category,
           uom: body.uom ?? existing.uom,
@@ -117,6 +122,8 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
           data: {
             product_id,
             changed_by_id: session.user_id,
+            changed_by_role: session.role,
+            source: "Price Management",
             previous_base_price: existing.base_price,
             new_base_price: next.base_price,
             previous_margin_pct: existing.margin_pct,
@@ -168,6 +175,9 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
     }
     if (error instanceof ConflictError) {
       return NextResponse.json({ error: error.message }, { status: 409 });
+    }
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "P2002") {
+      return NextResponse.json({ error: "The category prefix would create a duplicate product code." }, { status: 409 });
     }
     throw error;
   }

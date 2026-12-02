@@ -57,17 +57,42 @@ async function main() {
     });
   }
 
+  const discounts = [
+    { code: "SR10", name: "Senior Citizen Discount", type: "PERCENTAGE", value: 20, threshold_units: null },
+    { code: "PWD20", name: "PWD 20%", type: "PERCENTAGE", value: 20 },
+    { code: "BULK5", name: "Bulk Discount", type: "PERCENTAGE", value: 5, threshold_units: 5 },
+  ];
+  for (const discount of discounts) {
+    await prisma.discount.upsert({ where: { code: discount.code }, update: { name: discount.name, threshold_units: discount.threshold_units }, create: discount });
+  }
+  const adjustmentReasons = [
+    { code: "DMG", name: "Damaged", description: "Stock damaged during handling or storage.", direction: "OUT" },
+    { code: "LKG", name: "Leaking", description: "Leaking cylinder or product removed from sale.", direction: "OUT" },
+    { code: "CNT", name: "Physical Count Variance", description: "Correction after a verified physical count.", direction: "BOTH" },
+    { code: "EXP", name: "Expired", description: "Expired or otherwise unsellable stock.", direction: "OUT" },
+  ];
+  for (const reason of adjustmentReasons) {
+    await prisma.stockAdjustmentReason.upsert({ where: { code: reason.code }, update: {}, create: reason });
+  }
+  const rackDefaults = [
+    { code: "RACK-A2-01", name: "Rack A2-01", zone: "Main Warehouse", capacity: 100, location_type: "RACK" },
+    { code: "RACK-A2-02", name: "Rack A2-02", zone: "Main Warehouse", capacity: 100, location_type: "RACK" },
+  ];
+  for (const rack of rackDefaults) {
+    await prisma.warehouseLocation.upsert({ where: { code: rack.code }, update: {}, create: rack });
+  }
+
   // Categories and units are maintained in File Maintenance; these are the
   // starting set. is_cylinder drives the exchange fee and full/empty tracking.
   const categories = [
-    { code: "cylinder", name: "LPG", is_cylinder: true },
-    { code: "accessory", name: "Accessory", is_cylinder: false },
-    { code: "appliance", name: "Appliance", is_cylinder: false },
+    { code: "cylinder", name: "LPG", prefixCode: "CYL", is_cylinder: true },
+    { code: "accessory", name: "Accessory", prefixCode: "ACC", is_cylinder: false },
+    { code: "appliance", name: "Appliance", prefixCode: "APP", is_cylinder: false },
   ];
   for (const category of categories) {
     await prisma.category.upsert({
       where: { code: category.code },
-      update: { name: category.name, is_cylinder: category.is_cylinder },
+      update: { name: category.name, prefixCode: category.prefixCode, is_cylinder: category.is_cylinder },
       create: category,
     });
   }

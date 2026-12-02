@@ -20,7 +20,6 @@ type Product = {
   name: string;
   category: string;
   uom: string;
-  base_price: number;
   selling_price: number;
   stock_qty: number;
   full_qty: number;
@@ -31,7 +30,7 @@ type Product = {
   status: string;
 };
 
-type Category = { category_id: number; code: string; name: string };
+type Category = { category_id: number; code: string; name: string; prefixCode: string };
 type Uom = { uom_id: number; code: string; name: string };
 
 /** Newest products only — the full catalogue lives in Stock Monitor. */
@@ -39,7 +38,6 @@ const emptyForm = {
   name: "",
   category: "",
   uom: "pcs",
-  base_price: "",
   min_stock: "",
 };
 
@@ -203,9 +201,14 @@ function ProductsPageView() {
     }
   }
 
-  const editingProductCode = editingId
-    ? products.find((p) => p.product_id === editingId)?.sku
-    : null;
+  const editingProduct = editingId ? products.find((product) => product.product_id === editingId) : null;
+  const selectedCategoryPrefix = categories.find((category) => category.code === form.category)?.prefixCode;
+  const currentSuffix = editingProduct?.sku.includes("-")
+    ? editingProduct.sku.slice(editingProduct.sku.indexOf("-") + 1)
+    : editingProduct ? String(editingProduct.product_id).padStart(5, "0") : "001";
+  const productCodePreview = selectedCategoryPrefix
+    ? `${selectedCategoryPrefix.toUpperCase()}-${currentSuffix}`
+    : "Assigned on save";
   return (
     <div className="min-h-screen bg-slate-50 p-6 text-slate-900">
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
@@ -224,19 +227,17 @@ function ProductsPageView() {
           >
             View Archive
           </button>
-          {!showForm ? (
-            <button
-              type="button"
-              onClick={startAdd}
-              className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700"
-            >
-              New Product
-            </button>
-          ) : null}
+          <button
+            type="button"
+            onClick={() => showForm ? closeForm() : startAdd()}
+            className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700"
+          >
+            {showForm ? "Close Form" : "New Product"}
+          </button>
         </div>
       </div>
 
-      <div className="mb-4">
+      {!showForm ? <div className="mb-4">
         <label className="block">
           <span className="sr-only">Search products</span>
           <input
@@ -247,7 +248,7 @@ function ProductsPageView() {
             className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-slate-900 md:max-w-md"
           />
         </label>
-      </div>
+      </div> : null}
       {error && !showForm ? <p role="alert" className="mb-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">{error}</p> : null}
 
       {showForm ? (
@@ -262,7 +263,7 @@ function ProductsPageView() {
           <div className="grid gap-4 md:grid-cols-3">
             <Field label="Product Code">
               <ReadOnlyValue>
-                {editingProductCode ?? "Assigned on save"}
+                {productCodePreview}
               </ReadOnlyValue>
             </Field>
 
@@ -313,21 +314,6 @@ function ProductsPageView() {
               />
             </Field>
 
-            {!editingId ? (
-              <Field label="Base Price">
-                <div className="relative">
-                  <span aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-500">₱</span>
-                  <input
-                    className={`${inputClass} pl-8`}
-                    type="number"
-                    min={0}
-                    step="0.01"
-                    value={form.base_price}
-                    onChange={(e) => setForm({ ...form, base_price: e.target.value })}
-                  />
-                </div>
-              </Field>
-            ) : null}
           </div>
           {error ? <p className="mt-3 text-sm text-red-600">{error}</p> : null}
 
@@ -349,6 +335,7 @@ function ProductsPageView() {
         </form>
       ) : null}
 
+      {!showForm ? <>
       <div className="overflow-x-auto rounded-2xl border border-[#e2e8f0] bg-[#ffffff]">
         <table className="min-w-full text-left text-sm">
           <thead className="bg-[#f1f5f9] text-slate-500">
@@ -416,19 +403,22 @@ function ProductsPageView() {
         </table>
       </div>
 
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-        <label className="flex items-center gap-2 text-xs text-slate-500">
-          Items per page
-          <select
-            value={pageSize}
-            onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1); setArchivePage(1); }}
-            className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-slate-700"
-          >
-            {[5, 10, 20].map((size) => <option key={size} value={size}>{size}</option>)}
-          </select>
-        </label>
+      <div className="mb-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <label className="flex items-center gap-2 text-xs text-slate-500">
+            Items per page
+            <select
+              value={pageSize}
+              onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1); setArchivePage(1); }}
+              className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-slate-700"
+            >
+              {[5, 10, 20].map((size) => <option key={size} value={size}>{size}</option>)}
+            </select>
+          </label>
+        </div>
         <Pagination page={activePage} total={products.length} size={pageSize} onChange={setPage} label="products" />
       </div>
+      </> : null}
 
       {showArchive ? (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/40 p-4" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) setShowArchive(false); }}>
@@ -457,13 +447,15 @@ function ProductsPageView() {
                 </tbody>
               </table>
             </div>
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-              <label className="flex items-center gap-2 text-xs text-slate-500">
-                Items per page
-                <select value={pageSize} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1); setArchivePage(1); }} className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-slate-700">
-                  {[5, 10, 20].map((size) => <option key={size} value={size}>{size}</option>)}
-                </select>
-              </label>
+            <div className="mt-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <label className="flex items-center gap-2 text-xs text-slate-500">
+                  Items per page
+                  <select value={pageSize} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1); setArchivePage(1); }} className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-slate-700">
+                    {[5, 10, 20].map((size) => <option key={size} value={size}>{size}</option>)}
+                  </select>
+                </label>
+              </div>
               <Pagination page={currentArchivePage} total={archivedProducts.length} size={pageSize} onChange={setArchivePage} label="products" />
             </div>
           </section>

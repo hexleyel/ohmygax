@@ -15,6 +15,8 @@ export type SessionUser = {
   username: string;
   full_name: string;
   role: "admin" | "cashier";
+  must_change_password?: boolean;
+  loginAt?: string;
 };
 
 type SessionContextValue = {
@@ -46,7 +48,7 @@ export function SessionProvider({
 
   const refresh = useCallback(async () => {
     try {
-      const res = await fetch("/api/auth/session");
+      const res = await fetch("/api/auth/session", { cache: "no-store" });
       const data = await res.json();
       setUser(data.authenticated ? data.user : null);
     } finally {
@@ -56,10 +58,17 @@ export function SessionProvider({
 
   const logout = useCallback(async () => {
     // The API records the logout in the audit trail before clearing the cookie.
-    await fetch("/api/auth/logout", { method: "POST" });
-    setUser(null);
-    setLogoutPending(false);
-    router.push("/login");
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } catch (error) {
+      // Always clear client state and leave the authenticated area.
+      console.error("Logout request failed:", error);
+    } finally {
+      setUser(null);
+      setLogoutPending(false);
+      router.replace("/login");
+      router.refresh();
+    }
   }, [router]);
 
   const requestLogout = useCallback(() => setLogoutPending(true), []);

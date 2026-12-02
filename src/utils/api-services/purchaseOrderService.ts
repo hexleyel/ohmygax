@@ -1,3 +1,15 @@
+async function parseReceiptResponse(res: Response, fallback: string) {
+  const rawText = await res.text();
+  let data: any = {};
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    data = {};
+  }
+  if (!res.ok) throw new Error(data.error || data.message || rawText || fallback);
+  return data;
+}
+
 export async function listPurchaseOrders(filters: Record<string, any> = {}) {
   const params = new URLSearchParams(filters).toString();
   const res = await fetch(`/api/purchase-orders${params ? `?${params}` : ""}`);
@@ -77,23 +89,19 @@ export async function receivePurchaseOrderLine(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
   });
-  const result = await res.json();
-  if (!res.ok) throw new Error(result.error || "Failed to receive this line");
-  return result;
+  return parseReceiptResponse(res, "Failed to confirm receipt");
 }
 
 export async function receivePurchaseOrderLines(
   poId: number,
-  items: { item_id: number; status: string; received_qty: number; location: string; note?: string }[],
+  items: { item_id: number; status: string; received_qty: number; unit_cost: number; location: string; note?: string }[],
 ) {
   const res = await fetch(`/api/purchase-orders/${poId}/receive`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ items }),
   });
-  const result = await res.json();
-  if (!res.ok) throw new Error(result.error || "Failed to receive purchase order lines");
-  return result;
+  return parseReceiptResponse(res, "Failed to confirm receipt");
 }
 
 export async function cancelPurchaseOrder(id: number) {
@@ -112,7 +120,19 @@ export async function confirmPurchaseOrder(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ items }),
   });
-  const result = await res.json();
-  if (!res.ok) throw new Error(result.error || "Failed to confirm purchase order");
+  const rawText = await res.text();
+  let result: any = {};
+  let invalidJson = false;
+  try {
+    result = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    result = {};
+    invalidJson = true;
+  }
+  if (!res.ok) {
+    throw new Error(result.error || result.message || rawText || "Failed to confirm purchase order");
+  }
+  if (!rawText.trim()) throw new Error("Confirm Order returned an empty response. Please check the order status before retrying.");
+  if (invalidJson) throw new Error("Confirm Order returned an invalid response. Please check the order status before retrying.");
   return result;
 }

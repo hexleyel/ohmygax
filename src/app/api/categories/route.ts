@@ -3,6 +3,7 @@ import db from "@/lib/db";
 import { AuthError, requireAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
 import { serialize } from "@/lib/serialize";
+import { isValidCategoryPrefix, normalizeCategoryPrefix, suggestCategoryPrefix } from "@/lib/category-prefix";
 
 /** Turns "Gas Cylinder" into "gas-cylinder" so the code is URL/query safe. */
 function toCode(name: string) {
@@ -57,10 +58,15 @@ export async function POST(req: NextRequest) {
     const session = requireAuth(req, "admin");
     const body = await req.json();
     const name = typeof body.name === "string" ? body.name.trim() : "";
+    const prefixCode = body.prefixCode === undefined
+      ? suggestCategoryPrefix(name)
+      : normalizeCategoryPrefix(body.prefixCode);
 
     if (!name) {
       return NextResponse.json({ error: "Category name is required." }, { status: 400 });
     }
+    if (!prefixCode) return NextResponse.json({ error: "Prefix code is required." }, { status: 400 });
+    if (!isValidCategoryPrefix(prefixCode)) return NextResponse.json({ error: "Prefix code must contain 1–10 uppercase letters or numbers." }, { status: 400 });
     const status = body.status ?? "active";
     if (status !== "active" && status !== "archived") {
       return NextResponse.json({ error: "Status must be active or archived." }, { status: 400 });
@@ -81,11 +87,14 @@ export async function POST(req: NextRequest) {
         { status: 409 },
       );
     }
+    const prefixClash = await db.category.findUnique({ where: { prefixCode } });
+    if (prefixClash) return NextResponse.json({ error: `Prefix code "${prefixCode}" is already used by ${prefixClash.name}.` }, { status: 409 });
 
     const category = await db.category.create({
       data: {
         code,
         name,
+        prefixCode,
         status,
       },
     });

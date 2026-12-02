@@ -2,6 +2,8 @@
 
 import { Fragment, useEffect, useState, useCallback } from "react";
 import AdminOnly from "@/components/AdminOnly";
+import DatePicker from "@/components/DatePicker";
+import { formatDateMDY, formatDateTimeMDY } from "@/lib/format";
 
 type ZReportRecord = {
   report_id: number;
@@ -20,10 +22,7 @@ function fmt(n: number) {
 }
 
 function fmtDate(iso: string) {
-  return new Date(iso).toLocaleString("en-PH", {
-    year: "numeric", month: "short", day: "numeric",
-    hour: "2-digit", minute: "2-digit",
-  });
+  return formatDateTimeMDY(iso);
 }
 
 function fmtPeriod(since: string, until: string) {
@@ -31,9 +30,9 @@ function fmtPeriod(since: string, until: string) {
   const u = new Date(until);
   const sameDay = s.toDateString() === u.toDateString();
   if (sameDay) {
-    return `${s.toLocaleDateString("en-PH", { month: "short", day: "numeric", year: "numeric" })}`;
+    return formatDateMDY(s);
   }
-  return `${s.toLocaleDateString("en-PH", { month: "short", day: "numeric" })} – ${u.toLocaleDateString("en-PH", { month: "short", day: "numeric", year: "numeric" })}`;
+  return `${formatDateMDY(s)} – ${formatDateMDY(u)}`;
 }
 
 function ZReportHistoryView() {
@@ -113,13 +112,11 @@ function ZReportHistoryView() {
       <div className="mb-5 flex flex-wrap gap-3 rounded-2xl border border-[#e2e8f0] bg-white p-4">
         <div className="flex flex-col gap-1">
           <label className="text-xs text-slate-500">From Date</label>
-          <input type="date" value={from} onChange={(e) => setFrom(e.target.value)}
-            className="rounded-lg border border-[#e2e8f0] bg-[#f1f5f9] px-3 py-2 text-sm" />
+          <DatePicker value={from} onChange={setFrom} ariaLabel="From date" />
         </div>
         <div className="flex flex-col gap-1">
           <label className="text-xs text-slate-500">To Date</label>
-          <input type="date" value={to} onChange={(e) => setTo(e.target.value)}
-            className="rounded-lg border border-[#e2e8f0] bg-[#f1f5f9] px-3 py-2 text-sm" />
+          <DatePicker value={to} onChange={setTo} ariaLabel="To date" />
         </div>
         <div className="flex items-end gap-2">
           <button onClick={() => { setFrom(""); setTo(""); }}

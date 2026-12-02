@@ -30,8 +30,9 @@ export async function updateCustomer(id: number, data: Record<string, any>) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
   });
-  if (!res.ok) throw new Error("Failed to update customer");
-  return res.json();
+  const result = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(result?.error || "Failed to update customer");
+  return result;
 }
 
 export async function deleteCustomer(id: number) {

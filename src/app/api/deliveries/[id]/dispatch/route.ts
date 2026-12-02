@@ -6,7 +6,7 @@ import { serialize } from "@/lib/serialize";
 import { cylinderCategoryCodes } from "@/lib/categories";
 import { isCylinderProduct } from "@/lib/productCategories";
 import { loadSettings } from "@/lib/settings";
-import { calculateVatAmount } from "@/lib/calc";
+import { getActiveCashSession, isCashierLockedForToday } from "@/lib/cashierShift";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -14,6 +14,12 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   const { id } = await params;
   try {
     const session = requireAuth(req);
+    if (session.role === "cashier" && await isCashierLockedForToday(session.user_id)) {
+      return NextResponse.json({ error: "Your shift has ended for today. Delivery operations are locked until tomorrow." }, { status: 403 });
+    }
+    if (!await getActiveCashSession(session.user_id)) {
+      return NextResponse.json({ error: "No active cash shift. Open a shift in Cash Management before processing deliveries." }, { status: 403 });
+    }
     const delivery_id = Number(id);
     const body = await req.json().catch(() => ({}));
     const emptyCylindersReturned = Number(body.empty_cylinders_returned);
@@ -26,7 +32,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       loadSettings(),
       db.delivery.findUnique({
       where: { delivery_id },
-      include: { items: { include: { product: true } } },
+      include: { items: { include: { product: true } }, appliedDiscounts: { orderBy: { sequence: "asc" } } },
       }),
     ]);
     if (!delivery) return NextResponse.json({ error: "Not found" }, { status: 404 });
@@ -38,15 +44,11 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: `Returned cylinders cannot exceed the ${maxCylinders} cylinders in this delivery.` }, { status: 400 });
     }
     const subtotal = Number(delivery.items.reduce((sum, item) => sum + Number(item.product.selling_price) * item.quantity, 0).toFixed(2));
-    const bulkDiscount = Number(delivery.items.reduce((sum, item) =>
-      sum + (isCylinderProduct(item.product, cylinderCodes) && item.quantity >= settings.bulkDiscountThreshold
-        ? Number(item.product.selling_price) * item.quantity * settings.bulkDiscountRate / 100
-        : 0), 0).toFixed(2));
+    const discountAmount = Number(delivery.discount_amount || 0);
     const cylinderFeeRate = Number.isFinite(settings.cylinderFee) ? settings.cylinderFee : 150;
     const cylinderFeeTotal = Number((Math.max(0, maxCylinders - emptyCylindersReturned) * cylinderFeeRate).toFixed(2));
     const deliveryFee = Number(delivery.delivery_fee || 0);
-    const vat = calculateVatAmount(subtotal, settings.vatRate);
-    const total = Number((subtotal + vat + cylinderFeeTotal + deliveryFee - bulkDiscount).toFixed(2));
+    const total = Number((subtotal + cylinderFeeTotal + deliveryFee - discountAmount).toFixed(2));
 
     // Only a pending delivery can be dispatched.
     try {
@@ -89,7 +91,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
 
     const updated = await db.delivery.findUniqueOrThrow({
       where: { delivery_id },
-      include: { customer: true, items: { include: { product: true } } },
+      include: { customer: true, items: { include: { product: true } }, appliedDiscounts: { orderBy: { sequence: "asc" } } },
     });
 
     await writeAuditLog(db, {

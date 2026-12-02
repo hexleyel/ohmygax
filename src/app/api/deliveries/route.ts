@@ -7,14 +7,15 @@ import { serialize } from "@/lib/serialize";
 import { loadSettings } from "@/lib/settings";
 import { cylinderCategoryCodes } from "@/lib/categories";
 import { normalizePhMobile, PH_MOBILE_HINT } from "@/lib/validation";
-import { calculateVatAmount } from "@/lib/calc";
+import { calculateCartTotals } from "@/lib/calc";
 import { isCylinderProduct } from "@/lib/productCategories";
+import { isCashierLockedForToday } from "@/lib/cashierShift";
 
 export async function GET(req: NextRequest) {
   try {
     requireAuth(req);
     const deliveries = await db.delivery.findMany({
-      include: { customer: true, items: { include: { product: true } } },
+      include: { customer: true, items: { include: { product: true } }, appliedDiscounts: { orderBy: { sequence: "asc" } } },
       orderBy: [{ created_at: "desc" }, { delivery_id: "desc" }],
     });
     return NextResponse.json(serialize(deliveries));
@@ -46,6 +47,9 @@ type Item = { product_id: number; quantity: number; without_cylinder_qty: number
 export async function POST(req: NextRequest) {
   try {
     const session = requireAuth(req);
+    if (session.role === "cashier" && await isCashierLockedForToday(session.user_id)) {
+      return NextResponse.json({ success: false, error: "Your shift has ended for today. Delivery operations are locked until tomorrow." }, { status: 403 });
+    }
     const shiftClosedMessage = "Cannot create delivery while the shift is closed. Please open a shift first.";
     const openShift = await db.cashSession.findFirst({
       where: { user_id: session.user_id, status: "open" },
@@ -56,6 +60,13 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json();
+    if (body.discount_ids !== undefined && !Array.isArray(body.discount_ids)) {
+      return NextResponse.json({ success: false, error: "Discounts must be submitted as a list." }, { status: 400 });
+    }
+    const discountIds: number[] = (body.discount_ids ?? []).map(Number);
+    if (discountIds.some((id) => !Number.isInteger(id) || id <= 0) || new Set(discountIds).size !== discountIds.length) {
+      return NextResponse.json({ success: false, error: "Select each valid discount only once." }, { status: 400 });
+    }
     const items: Item[] = Array.isArray(body.items)
       ? body.items.map((item: IncomingItem) => ({
           product_id: Number(item.product_id ?? item.productId),
@@ -107,14 +118,16 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: rawMobile ? `That is not a valid Philippine mobile number. ${PH_MOBILE_HINT}` : "Enter the mobile number the GCash payment came from." }, { status: 400 });
     }
 
-    const [products, settings, cylinderCodes, customer] = await Promise.all([
+    const [products, settings, cylinderCodes, customer, discounts] = await Promise.all([
       db.product.findMany({ where: { product_id: { in: items.map((item) => item.product_id) } } }),
       loadSettings(),
       cylinderCategoryCodes(),
       Number.isInteger(customerId) && customerId > 0
         ? db.customer.findUnique({ where: { customer_id: customerId } })
         : db.customer.findFirst({ where: { name: requestedCustomerName } }),
+      discountIds.length ? db.discount.findMany({ where: { discount_id: { in: discountIds }, status: "ACTIVE" } }) : Promise.resolve([]),
     ]);
+    if (discounts.length !== discountIds.length) return NextResponse.json({ success: false, error: "A selected discount is no longer active. Refresh the discount list and try again." }, { status: 400 });
     if (!customer) return NextResponse.json({ success: false, error: "Customer not found." }, { status: 400 });
     const resolvedCustomerId = customer.customer_id;
     if (requestedCustomerName && requestedCustomerName.toLowerCase() !== customer.name.trim().toLowerCase()) {
@@ -146,19 +159,34 @@ export async function POST(req: NextRequest) {
         lineTotal: item.quantity * (priceMap.get(item.product_id) || 0) + cylinderFee,
       };
     });
-    const subtotal = Number(items.reduce((sum, item) => sum + item.quantity * (priceMap.get(item.product_id) || 0), 0).toFixed(2));
-    const bulkDiscount = Number(items.reduce((sum, item) => {
-      const product = productMap.get(item.product_id)!;
-      return sum + (isCylinderProduct(product, cylinderCodes) && item.quantity >= settings.bulkDiscountThreshold
-        ? item.quantity * (priceMap.get(item.product_id) || 0) * settings.bulkDiscountRate / 100
-        : 0);
-    }, 0).toFixed(2));
+    const orderedDiscounts = discountIds.map((id) => discounts.find((discount) => discount.discount_id === id)!);
+    const cartTotals = calculateCartTotals(items.map((item) => ({
+      quantity: item.quantity,
+      unitPrice: priceMap.get(item.product_id) || 0,
+      cylinderEligible: isCylinderProduct(productMap.get(item.product_id), cylinderCodes),
+    })), {
+      vatRate: settings.vatRate,
+      cylinderFee: 0,
+      catalogDiscounts: orderedDiscounts.map((discount) => ({
+        discount_id: discount.discount_id,
+        code: discount.code,
+        name: discount.name,
+        type: discount.type as "PERCENTAGE" | "FIXED",
+        value: Number(discount.value),
+        threshold_units: discount.threshold_units,
+      })),
+    });
+    if (orderedDiscounts.length > 0 && !items.some((item) => isCylinderProduct(productMap.get(item.product_id), cylinderCodes))) {
+      return NextResponse.json({ success: false, error: "Discounts apply to LPG items only." }, { status: 400 });
+    }
+    const subtotal = cartTotals.subtotal;
+    const discountAmount = cartTotals.discountAmount;
     const cylinderFees = Number(lineData.reduce((sum, line) => sum + line.cylinder_fee, 0).toFixed(2));
     const deliveryFeeRate = Number.isFinite(settings.deliveryFeePerUnit) ? settings.deliveryFeePerUnit : 15;
     const deliveryFees = Number(lineData.reduce((sum, line) => sum + (isCylinderProduct(productMap.get(line.product_id), cylinderCodes) ? line.quantity * deliveryFeeRate : 0), 0).toFixed(2));
-    const vatAmount = calculateVatAmount(subtotal, settings.vatRate);
-    const total_amount = Number((subtotal + vatAmount + cylinderFees + deliveryFees - bulkDiscount).toFixed(2));
-    if (![subtotal, cylinderFees, deliveryFees, vatAmount, total_amount].every(Number.isFinite)) {
+    const vatAmount = cartTotals.vatAmount;
+    const total_amount = Number((subtotal + cylinderFees + deliveryFees - discountAmount).toFixed(2));
+    if (![subtotal, discountAmount, cylinderFees, deliveryFees, vatAmount, total_amount].every(Number.isFinite)) {
       return NextResponse.json({ success: false, error: "Could not calculate a valid delivery total." }, { status: 400 });
     }
 
@@ -178,6 +206,7 @@ export async function POST(req: NextRequest) {
           notes: body.notes || null,
           payment_method: paymentMethod,
           delivery_fee: deliveryFees,
+          discount_amount: discountAmount,
           gcash_mobile: gcashMobile,
           gcash_reference: gcashReference,
           session: { connect: { session_id: currentShift.session_id } },
@@ -190,8 +219,19 @@ export async function POST(req: NextRequest) {
               cylinder_fee: item.cylinder_fee,
             })),
           },
+          appliedDiscounts: {
+            create: orderedDiscounts.map((discount, index) => ({
+              discount: { connect: { discount_id: discount.discount_id } },
+              sequence: index,
+              code: discount.code,
+              name: discount.name,
+              type: discount.type,
+              value: Number(discount.value),
+              amount: cartTotals.appliedDiscounts[index]?.amount ?? 0,
+            })),
+          },
         },
-        include: { customer: true, items: { include: { product: true } } },
+        include: { customer: true, items: { include: { product: true } }, appliedDiscounts: { orderBy: { sequence: "asc" } } },
       });
 
       // Both numbers derive from the delivery id so they stay unique and sequential.
@@ -200,7 +240,7 @@ export async function POST(req: NextRequest) {
       const result = await tx.delivery.update({
         where: { delivery_id: delivery.delivery_id },
         data: { reference_no: referenceNo, sales_order_no: salesOrderNo },
-        include: { customer: true, items: { include: { product: true } } },
+        include: { customer: true, items: { include: { product: true } }, appliedDiscounts: { orderBy: { sequence: "asc" } } },
       });
 
       await writeAuditLog(tx, {

@@ -4,13 +4,16 @@ import { AuthError, requireAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
 import { serialize } from "@/lib/serialize";
 import { purchaseOrderLineKey } from "@/lib/purchaseOrderLineKey";
+import { rejectMutationAfterXReport } from "@/lib/shiftMutationGuard";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
 export async function POST(req: NextRequest, { params }: RouteParams) {
-  const { id } = await params;
   try {
+    const { id } = await params;
     const session = requireAuth(req, "admin");
+    const lockResponse = await rejectMutationAfterXReport(session.user_id);
+    if (lockResponse) return lockResponse;
     const poId = Number(id);
     const order = await db.purchaseOrder.findUnique({
       where: { po_id: poId },
@@ -68,9 +71,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: "Choose active products linked to this supplier." }, { status: 400 });
     }
 
-    const totalAmount = submittedItems.reduce((sum, item) => {
-      return sum + item.unit_cost * item.quantity;
-    }, 0);
+    const totalAmount = submittedItems.reduce((sum, item) => sum + item.quantity * item.unit_cost, 0);
 
     const updatedOrder = await db.$transaction(async (tx) => {
       for (const item of order.items) {
@@ -78,7 +79,11 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         if (!submitted) continue;
         await tx.purchaseOrderItem.update({
           where: { id: item.id },
-          data: { product_id: submitted.product_id, quantity: submitted.quantity, unit_cost: submitted.unit_cost },
+          data: {
+            product: { connect: { product_id: submitted.product_id } },
+            quantity: submitted.quantity,
+            unit_cost: submitted.unit_cost,
+          },
         });
       }
       const removedIds = order.items.filter((item) => !existingItemIds.has(item.id)).map((item) => item.id);
@@ -89,6 +94,12 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       if (newItems.length) {
         await tx.purchaseOrderItem.createMany({
           data: newItems.map(({ product_id, quantity, unit_cost }) => ({ po_id: poId, product_id, quantity, unit_cost })),
+        });
+      }
+      for (const item of submittedItems) {
+        await tx.product.update({
+          where: { product_id: item.product_id },
+          data: { base_price: item.unit_cost },
         });
       }
       return tx.purchaseOrder.update({
@@ -105,11 +116,22 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       details: `Confirmed ${order.reference_no || `PO #${order.po_id}`}`,
     });
 
-    return NextResponse.json(serialize(updatedOrder));
+    return NextResponse.json(serialize({
+      ...updatedOrder,
+      items: updatedOrder.items.map((item) => ({
+        ...item,
+        expected_total: item.quantity * Number(item.unit_cost),
+      })),
+    }));
   } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
     if (error instanceof AuthError) {
-      return NextResponse.json({ error: error.message }, { status: error.status });
+      return NextResponse.json({ error: message }, { status: error.status });
     }
-    throw error;
+    console.error("CONFIRM_PURCHASE_ORDER_ERROR:", error);
+    return NextResponse.json(
+      { error: message || "Failed to confirm purchase order." },
+      { status: 500 },
+    );
   }
 }

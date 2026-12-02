@@ -15,6 +15,8 @@ export default function AppShell({
 }) {
   const pathname = usePathname();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarPreferenceLoaded, setSidebarPreferenceLoaded] = useState(false);
 
   const isChromeLess = CHROME_LESS_PATHS.some(
     (path) => pathname === path || pathname.startsWith(`${path}/`),
@@ -24,6 +26,17 @@ export default function AppShell({
   useEffect(() => {
     setMobileNavOpen(false);
   }, [pathname]);
+
+  useEffect(() => {
+    setSidebarCollapsed(window.localStorage.getItem("ohmygas-sidebar-collapsed") === "true");
+    setSidebarPreferenceLoaded(true);
+  }, []);
+
+  useEffect(() => {
+    if (sidebarPreferenceLoaded) {
+      window.localStorage.setItem("ohmygas-sidebar-collapsed", String(sidebarCollapsed));
+    }
+  }, [sidebarCollapsed, sidebarPreferenceLoaded]);
 
   return (
     <>
@@ -35,9 +48,14 @@ export default function AppShell({
           <Sidebar
             mobileOpen={mobileNavOpen}
             onClose={() => setMobileNavOpen(false)}
+            collapsed={sidebarCollapsed}
           />
           <div className="flex min-w-0 flex-1 flex-col">
-            <Topbar onMenuClick={() => setMobileNavOpen(true)} />
+            <Topbar
+              onMenuClick={() => setMobileNavOpen(true)}
+              onSidebarToggle={() => setSidebarCollapsed((collapsed) => !collapsed)}
+              sidebarCollapsed={sidebarCollapsed}
+            />
             <main className="flex-1">{children}</main>
           </div>
         </div>

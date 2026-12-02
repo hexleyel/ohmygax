@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { listProducts } from "@/utils/api-services/productService";
 import AdminOnly from "@/components/AdminOnly";
 import { compareProductDisplayOrder } from "@/lib/productDisplayOrder";
+import { productStockStatus, productStockStatusLabel } from "@/lib/stockStatus";
 
 type Product = {
   product_id: number;
@@ -22,12 +23,6 @@ type Product = {
   selling_price: number;
 };
 
-function statusOf(p: Product) {
-  if (p.old_stock_qty <= 0) return "out";
-  if (p.old_stock_qty <= p.min_stock) return "low";
-  return "active";
-}
-
 function hasPendingMargin(p: Product) {
   return Number(p.base_price) <= 0 || Number(p.selling_price) <= 0;
 }
@@ -36,11 +31,12 @@ const STATUS_STYLES: Record<string, string> = {
   active: "bg-emerald-500/15 text-emerald-700",
   low: "bg-amber-500/15 text-amber-700",
   out: "bg-red-500/15 text-red-600",
+  negative: "bg-violet-500/15 text-violet-700",
 };
 
 function StockMonitorPageView() {
   const [products, setProducts] = useState<Product[]>([]);
-  const [filter, setFilter] = useState<"all" | "active" | "low" | "out">("all");
+  const [filter, setFilter] = useState<"all" | "active" | "low" | "out" | "negative">("all");
   const [loading, setLoading] = useState(true);
   useEffect(() => {
     listProducts()
@@ -49,19 +45,21 @@ function StockMonitorPageView() {
   }, []);
 
   const counts = {
-    active: products.filter((p) => statusOf(p) === "active").length,
-    low: products.filter((p) => statusOf(p) === "low").length,
-    out: products.filter((p) => statusOf(p) === "out").length,
+    active: products.filter((p) => productStockStatus(p.old_stock_qty, p.min_stock) === "active").length,
+    low: products.filter((p) => productStockStatus(p.old_stock_qty, p.min_stock) === "low").length,
+    out: products.filter((p) => productStockStatus(p.old_stock_qty, p.min_stock) === "out").length,
+    negative: products.filter((p) => productStockStatus(p.old_stock_qty, p.min_stock) === "negative").length,
   };
   const stockFilters = [
     { value: "all", label: "All", count: products.length },
     { value: "active", label: "Active", count: counts.active },
     { value: "low", label: "Low", count: counts.low },
     { value: "out", label: "Out", count: counts.out },
+    { value: "negative", label: "Negative", count: counts.negative },
   ] as const;
 
   const filtered = products
-    .filter((p) => filter === "all" || statusOf(p) === filter)
+    .filter((p) => filter === "all" || productStockStatus(p.old_stock_qty, p.min_stock) === filter)
     .sort(compareProductDisplayOrder);
 
   return (
@@ -122,9 +120,9 @@ function StockMonitorPageView() {
                 const newStocks = p.new_stock_qty;
                 const oldStocks = p.old_stock_qty;
                 const totalStock = newStocks + oldStocks;
-                const status = statusOf(p);
+                const status = productStockStatus(oldStocks, p.min_stock);
                 const pct = p.min_stock > 0
-                  ? Math.min(100, (oldStocks / p.min_stock) * 100)
+                  ? Math.max(0, Math.min(100, (oldStocks / p.min_stock) * 100))
                   : oldStocks > 0 ? 100 : 0;
                 return (
                   <tr key={p.product_id} className="border-t border-[#e2e8f0]">
@@ -151,7 +149,7 @@ function StockMonitorPageView() {
                       <span
                         className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${STATUS_STYLES[status]}`}
                       >
-                        {status}
+                        {productStockStatusLabel(status)}
                       </span>
                       {hasPendingMargin(p) ? <span className="ml-2 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-sm font-semibold uppercase text-amber-800">Margin Pending</span> : null}
                     </td>

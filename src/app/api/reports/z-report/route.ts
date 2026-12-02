@@ -7,16 +7,17 @@ import { serialize } from "@/lib/serialize";
 
 export async function POST(req: NextRequest) {
   try {
-    const session = requireAuth(req, "admin");
+    const session = requireAuth(req);
+    if (session.role !== "admin") {
+      return NextResponse.json({ error: "Only administrators can generate Z-Reports." }, { status: 403 });
+    }
     const summary = await buildInterimSalesSummary();
 
-    // Mirror of the UI rule: the drawer must be counted and the shift closed
-    // before an end-of-day report can be locked in.
-    if (!summary.canGenerateZ) {
+    // Only an actively open cash drawer needs to be closed before the report.
+    if (summary.openShift) {
       return NextResponse.json(
         {
-          error:
-            "Close the shift and enter the actual cash counted in Cash Management before generating a Z report.",
+          error: `Cash shift #${summary.openShift.sessionId} for ${summary.openShift.userName} is still open. Close it and enter the actual cash counted in Cash Management before generating a Z-Report.`,
         },
         { status: 400 },
       );
@@ -60,6 +61,10 @@ export async function POST(req: NextRequest) {
     if (error instanceof AuthError) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }
-    throw error;
+    console.error("Z-Report generation failed:", error);
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : "Failed to generate Z-Report." },
+      { status: 500 },
+    );
   }
 }

@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { generateZReport, getXReport } from "@/utils/api-services/reportService";
+import { generateXReport, generateZReport, getXReport } from "@/utils/api-services/reportService";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import { useSession } from "@/context/SessionContext";
+import { formatDateTimeMDY } from "@/lib/format";
 
 type Summary = {
   terminal: string;
@@ -24,17 +25,27 @@ type Summary = {
   cashDenominations: Record<string, number> | null;
   shiftStatus: string | null;
   canGenerateZ: boolean;
+  openShift?: { sessionId: number; userName: string; openedAt: string } | null;
   generatedAt?: string;
+  cashierName?: string;
+  sessionId?: number | null;
+  dateLabel?: string;
+  canGenerateX?: boolean;
+  dailyLock?: { locked: boolean; date: string };
 };
 
 export default function XZReportsPage() {
-  const { user, loading: sessionLoading } = useSession();
+  const { user, loading: sessionLoading, logout } = useSession();
   const [summary, setSummary] = useState<Summary | null>(null);
   const [zResult, setZResult] = useState<Summary | null>(null);
   const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
+  const [generatingX, setGeneratingX] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [confirmXOpen, setConfirmXOpen] = useState(false);
+  const [cashierSignature, setCashierSignature] = useState("");
   const [error, setError] = useState("");
+  const printLogoutStarted = useRef(false);
 
   async function load() {
     setLoading(true);
@@ -49,8 +60,20 @@ export default function XZReportsPage() {
     }
   }
 
+  async function refreshSummary() {
+    try {
+      setSummary(await getXReport());
+    } catch {
+      // Keep the last known summary visible; generation is still protected by the API.
+    }
+  }
+
   useEffect(() => {
-    load();
+    void load();
+    const refresh = () => { void refreshSummary(); };
+    const timer = window.setInterval(refresh, 5000);
+    window.addEventListener("focus", refresh);
+    return () => { window.clearInterval(timer); window.removeEventListener("focus", refresh); };
   }, []);
 
   async function handleGenerateZ() {
@@ -69,7 +92,62 @@ export default function XZReportsPage() {
     }
   }
 
+  async function handleGenerateX() {
+    if (summary?.shiftStatus?.toLowerCase() === "open" || (isAdmin && Boolean(summary?.openShift))) {
+      setError("Close the active shift in Cash Management before generating the X-Report.");
+      setConfirmXOpen(false);
+      return;
+    }
+    setGeneratingX(true);
+    setError("");
+    try {
+      setSummary(await generateXReport());
+      setConfirmXOpen(false);
+      await refreshSummary();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to generate X-Report");
+      setConfirmXOpen(false);
+    } finally {
+      setGeneratingX(false);
+    }
+  }
+
+  function printXReport() {
+    const shouldLogoutAfterPrint = isCashier && Boolean(summary?.generatedAt) && Boolean(summary?.dailyLock?.locked);
+    if (!shouldLogoutAfterPrint) {
+      window.print();
+      return;
+    }
+    if (printLogoutStarted.current) return;
+
+    printLogoutStarted.current = true;
+    let completed = false;
+    let fallbackTimer: number | undefined;
+    const finishPrint = () => {
+      if (completed) return;
+      completed = true;
+      window.removeEventListener("afterprint", finishPrint);
+      if (fallbackTimer !== undefined) window.clearTimeout(fallbackTimer);
+      void logout();
+    };
+
+    window.addEventListener("afterprint", finishPrint);
+    requestAnimationFrame(() => {
+      try {
+        window.print();
+      } finally {
+        // Most browsers block in print() until the dialog closes. Start the
+        // fallback only after it returns so we never dismiss the dialog early.
+        if (!completed) fallbackTimer = window.setTimeout(finishPrint, 15_000);
+      }
+    });
+  }
+
   const isAdmin = user?.role === "admin";
+  const isCashier = user?.role === "cashier";
+  const xReportLocked = Boolean(summary?.dailyLock?.locked);
+  const xReportGenerated = Boolean(summary?.generatedAt);
+  const xReportShiftOpen = summary?.shiftStatus?.toLowerCase() === "open" || (isAdmin && Boolean(summary?.openShift));
   const canGenerate = isAdmin && Boolean(summary?.canGenerateZ);
 
   return (
@@ -96,10 +174,44 @@ export default function XZReportsPage() {
                 X Report
               </p>
               <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase text-sky-700">
-                Interim
+                {xReportGenerated ? "Final" : "Interim"}
               </span>
             </div>
-            <SummaryTable summary={summary} />
+            <div id="x-report-print" className="rounded-lg bg-white">
+              {summary?.cashierName ? <p className="mb-1 text-xs text-slate-500">Cashier: {summary.cashierName}</p> : null}
+              {summary?.generatedAt ? <p className="mb-3 text-xs text-slate-500">Generated: {formatDateTimeMDY(summary.generatedAt)} · Session #{summary.sessionId}</p> : null}
+              <SummaryTable summary={summary} />
+              {xReportGenerated ? (
+                <div className="mt-6 border-t border-slate-200 pt-4">
+                  <div className="no-print mb-4 flex flex-wrap items-end gap-3">
+                    <label className="min-w-56 flex-1 text-xs font-semibold text-slate-600">Cashier Signature (type full name)
+                      <input value={cashierSignature} onChange={(event) => setCashierSignature(event.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm font-normal" placeholder="Type your name to sign" />
+                    </label>
+                    <button type="button" disabled={!cashierSignature.trim()} onClick={printXReport} className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">Sign &amp; Print</button>
+                  </div>
+                  <p className="text-sm text-slate-700">Typed signature: <span className="font-semibold">{cashierSignature || "____________________________"}</span></p>
+                  <div className="mt-10 grid grid-cols-2 gap-10 text-center text-xs text-slate-600">
+                    <div className="border-t border-slate-500 pt-2">Cashier Signature</div>
+                    <div className="border-t border-slate-500 pt-2">Received / Verified By (Admin/Supervisor) / Date</div>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+            {(isCashier || isAdmin) && !xReportGenerated && !xReportLocked ? (
+              <button type="button" onClick={() => setConfirmXOpen(true)} disabled={generatingX || loading || xReportShiftOpen || !summary?.canGenerateX} className="no-print mt-4 w-full rounded-lg bg-blue-600 px-4 py-2.5 font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50">
+                {generatingX ? "Generating…" : "Generate X Report"}
+              </button>
+            ) : null}
+            {(isCashier || isAdmin) && !xReportGenerated && !xReportLocked && summary ? (
+              <div className="no-print mt-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                {xReportShiftOpen
+                  ? <>The cash shift is still open. Close the shift and count/submit cash in <Link href="/transactions/cash-management" className="font-semibold underline">Cash Management</Link> before generating the X-Report.</>
+                  : summary.canGenerateX
+                    ? "The shift is closed. You can now generate the X-Report remittance slip."
+                    : <>No closed shift is available for an X-Report today. Close the shift and count/submit cash in <Link href="/transactions/cash-management" className="font-semibold underline">Cash Management</Link> first.</>}
+              </div>
+            ) : null}
+            {isCashier && xReportLocked ? <p className="no-print mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">Shift ended for {summary?.dailyLock?.date}. Cashier operations reset tomorrow.</p> : null}
           </div>
 
           {/* ---------------- Z REPORT ---------------- */}
@@ -130,13 +242,13 @@ export default function XZReportsPage() {
               </div>
             ) : null}
 
-            {isAdmin && !canGenerate && !zResult ? (
+            {isAdmin && summary?.openShift && !zResult ? (
               <div className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                Close the shift and enter the actual cash counted in{" "}
+                Active shift #{summary.openShift.sessionId} for {summary.openShift.userName} is still open. Close it and enter the actual cash counted in{" "}
                 <Link href="/transactions/cash-management" className="font-semibold underline">
                   Cash Management
                 </Link>{" "}
-                before generating the Z report.
+                before generating the Z-Report.
               </div>
             ) : null}
 
@@ -185,6 +297,24 @@ export default function XZReportsPage() {
         onConfirm={handleGenerateZ}
         onCancel={() => setConfirmOpen(false)}
       />
+      <ConfirmDialog
+        open={confirmXOpen}
+        title="Generate X-Report remittance slip?"
+        message="The shift must be closed and cash counted in Cash Management before the X-Report remittance slip can be generated."
+        confirmLabel="Generate X-Report"
+        cancelLabel="Continue Shift"
+        busy={generatingX}
+        onConfirm={handleGenerateX}
+        onCancel={() => setConfirmXOpen(false)}
+      />
+      <style jsx global>{`
+        @media print {
+          body * { visibility: hidden !important; }
+          #x-report-print, #x-report-print * { visibility: visible !important; }
+          #x-report-print { display: block !important; position: fixed !important; inset: 0 auto auto 0 !important; width: 100% !important; padding: 16mm !important; background: #fff !important; color: #111827 !important; }
+          .no-print { display: none !important; }
+        }
+      `}</style>
     </div>
   );
 }
@@ -209,7 +339,7 @@ function SummaryTable({ summary }: { summary: Summary | null }) {
         <Row
           label="Expected Cash on Hand"
           value={`₱${summary.expectedCashOnHand.toFixed(2)}`}
-          hint="Beginning balance + cash sales"
+          hint="Beginning balance + this session’s cash POS sales and completed delivery collections; excludes GCash."
         />
         {summary.actualCashCounted !== null ? (
           <Row label="Actual Cash Counted" value={`₱${summary.actualCashCounted.toFixed(2)}`} />

@@ -9,6 +9,18 @@ export type SessionUser = {
   full_name: string;
   role: "admin" | "cashier";
   must_change_password?: boolean;
+  loginAt?: string;
+};
+
+export type PosOverrideType = "quantity" | "unit_price";
+export type PosOverrideAuthorization = {
+  user_id: number;
+  admin_id: number;
+  product_id: number;
+  override_type: PosOverrideType;
+  quantity?: number;
+  unit_price?: number;
+  nonce: string;
 };
 
 export class AuthError extends Error {
@@ -36,6 +48,30 @@ export function verifyJwt(token: string) {
   return jwt.verify(token, JWT_SECRET) as SessionUser;
 }
 
+export function signPosOverrideToken(payload: PosOverrideAuthorization) {
+  return jwt.sign({ ...payload, purpose: "pos-override" }, JWT_SECRET, { expiresIn: "10m" });
+}
+
+export function verifyPosOverrideToken(token: string): PosOverrideAuthorization | null {
+  try {
+    const decoded = jwt.verify(token, JWT_SECRET) as PosOverrideAuthorization & { purpose?: string };
+    if (
+      decoded.purpose !== "pos-override" ||
+      !Number.isInteger(decoded.user_id) ||
+      !Number.isInteger(decoded.admin_id) ||
+      !Number.isInteger(decoded.product_id) ||
+      !decoded.nonce ||
+      (decoded.override_type !== "quantity" && decoded.override_type !== "unit_price")
+    ) return null;
+    if (decoded.override_type === "quantity" && (!Number.isInteger(decoded.quantity) || Number(decoded.quantity) < 1)) return null;
+    if (decoded.override_type === "unit_price" && (!Number.isFinite(decoded.unit_price) || Number(decoded.unit_price) <= 0)) return null;
+    const { purpose: _purpose, ...authorization } = decoded;
+    return authorization;
+  } catch {
+    return null;
+  }
+}
+
 export function createSessionCookie(token: string) {
   const secure = process.env.NODE_ENV === "production";
   return `ohmygas_session=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${60 * 60 * 8}${secure ? "; Secure" : ""}`;
@@ -46,6 +82,7 @@ export function clearSessionCookie() {
 }
 
 type PendingTwoFactor = { user_id: number };
+type PendingLoginConfirmation = { user_id: number };
 
 export function signPendingTwoFactor(payload: PendingTwoFactor) {
   return jwt.sign(payload, JWT_SECRET, { expiresIn: "5m" });
@@ -58,6 +95,29 @@ export function verifyPendingTwoFactor(token: string) {
 export function createPendingCookie(token: string) {
   const secure = process.env.NODE_ENV === "production";
   return `ohmygas_pending=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=300${secure ? "; Secure" : ""}`;
+}
+
+export function signPendingLoginConfirmation(payload: PendingLoginConfirmation) {
+  return jwt.sign(payload, JWT_SECRET, { expiresIn: "10m" });
+}
+
+export function verifyPendingLoginConfirmation(token: string) {
+  return jwt.verify(token, JWT_SECRET) as PendingLoginConfirmation;
+}
+
+export function createLoginConfirmationCookie(token: string) {
+  const secure = process.env.NODE_ENV === "production";
+  return `ohmygas_login_confirmation=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=600${secure ? "; Secure" : ""}`;
+}
+
+export function clearLoginConfirmationCookie() {
+  return "ohmygas_login_confirmation=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0";
+}
+
+export function getLoginConfirmationFromRequest(req: NextRequest) {
+  const token = req.cookies.get("ohmygas_login_confirmation")?.value;
+  if (!token) return null;
+  try { return verifyPendingLoginConfirmation(token); } catch { return null; }
 }
 
 export function clearPendingCookie() {

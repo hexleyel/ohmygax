@@ -16,9 +16,14 @@ function isActivePath(pathname: string, href: string) {
 type SidebarProps = {
   mobileOpen?: boolean;
   onClose?: () => void;
+  collapsed?: boolean;
 };
 
-export default function Sidebar({ mobileOpen = false, onClose }: SidebarProps) {
+export default function Sidebar({
+  mobileOpen = false,
+  onClose,
+  collapsed = false,
+}: SidebarProps) {
   const pathname = usePathname();
   const { user, requestLogout } = useSession();
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>(
@@ -69,10 +74,15 @@ export default function Sidebar({ mobileOpen = false, onClose }: SidebarProps) {
         the nav and the logout button never scroll out of reach.
       */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 flex w-72 flex-col overflow-y-auto border-r border-[#e2e8f0] bg-[#ffffff] p-6 transition-transform duration-200 lg:sticky lg:top-0 lg:z-auto lg:h-screen lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 flex w-72 flex-col overflow-y-auto border-r border-[#e2e8f0] bg-[#ffffff] p-6 transition-[width,transform,padding] duration-200 lg:sticky lg:top-0 lg:z-auto lg:h-screen lg:translate-x-0 print:!static print:!h-auto print:!w-72 print:!overflow-visible print:!border-r print:!p-6 ${
+          collapsed
+            ? "lg:w-0 lg:overflow-visible lg:border-0 lg:p-0"
+            : "lg:w-72"
+        } ${
           mobileOpen ? "translate-x-0" : "-translate-x-full"
         }`}
       >
+        <div className={collapsed ? "lg:hidden print:block" : ""}>
         <div className="mb-8 flex items-start justify-between gap-2">
           <div className="flex min-w-0 items-center gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-600 p-2 text-white shadow-sm">
@@ -130,16 +140,15 @@ export default function Sidebar({ mobileOpen = false, onClose }: SidebarProps) {
             }
 
             const group = item as SidebarGroupItem;
-            const isOpen =
-              expandedGroups[group.label] ??
-              group.items.some((child) => isActivePath(pathname, child.href));
+            const hasActiveChild = group.items.some((child) => isActivePath(pathname, child.href));
+            const isOpen = expandedGroups[group.label] ?? hasActiveChild;
 
             return (
               <div key={group.label}>
                 <button
                   type="button"
                   onClick={() => toggleGroup(group.label)}
-                  className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm font-semibold uppercase tracking-[0.2em] text-slate-600 transition hover:bg-blue-600/10 hover:text-blue-600"
+                  className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm font-semibold uppercase tracking-[0.2em] transition hover:bg-blue-600/10 hover:text-blue-600 ${hasActiveChild ? "bg-blue-600/10 text-blue-600" : "text-slate-600"}`}
                 >
                   <span>{group.label}</span>
                   <span className="text-xs">{isOpen ? "−" : "+"}</span>
@@ -181,6 +190,7 @@ export default function Sidebar({ mobileOpen = false, onClose }: SidebarProps) {
             </button>
           </div>
         ) : null}
+        </div>
       </aside>
     </>
   );

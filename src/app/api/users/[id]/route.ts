@@ -54,7 +54,7 @@ export async function DELETE(req: NextRequest, { params }: RouteParams) {
     await writeAuditLog(db, {
       user: session,
       action: "USER_DELETE",
-      module: "Settings",
+      module: "File Maintenance",
       details: `Permanently removed unused account ${result.full_name} (${result.username})`,
     });
 

@@ -32,7 +32,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     await writeAuditLog(db, {
       user: session,
       action: "USER_PASSWORD_RESET",
-      module: "Settings",
+      module: "File Maintenance",
       details: `Reset password for ${user.full_name} (${user.username})`,
     });
 

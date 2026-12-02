@@ -56,17 +56,23 @@ export type CartLine = {
   unitPrice: number;
   /** Returned empty cylinders on this line. */
   returnedCylinderQty?: number;
-  /** Only LPG cylinder lines qualify for the quantity discount. */
-  bulkDiscountEligible?: boolean;
+  /** Whether this line incurs the LPG cylinder deposit fee. */
+  cylinderEligible?: boolean;
+};
+
+export type AppliedCatalogDiscount = {
+  discount_id: number;
+  code: string;
+  name: string;
+  type: "PERCENTAGE" | "FIXED";
+  value: number;
+  threshold_units?: number | null;
 };
 
 export type CartSettings = {
   vatRate: number;
   cylinderFee: number;
-  bulkDiscountThreshold: number;
-  bulkDiscountRate: number;
-  seniorDiscountRate: number;
-  seniorDiscount: boolean;
+  catalogDiscounts?: AppliedCatalogDiscount[];
 };
 
 /** Extract the VAT portion from a VAT-inclusive selling price. */
@@ -78,50 +84,54 @@ export function calculateVatAmount(subtotal: number, vatRate: number) {
 }
 
 /**
- * Computes POS cart totals. Bulk discount applies per-line when that line's
- * quantity meets the threshold for eligible LPG lines; the deposit applies
- * only to LPG cylinders sold without an empty cylinder being returned.
+ * Computes POS cart totals. Catalog discounts are applied in selection order,
+ * once each, against the remaining subtotal. LPG deposits remain separate.
  */
 export function calculateCartTotals(lines: CartLine[], settings: CartSettings) {
   let subtotal = 0;
-  let bulkDiscountAmount = 0;
+  let lpgSubtotal = 0;
   let cylinderFee = 0;
 
   for (const line of lines) {
     const lineSubtotal = line.quantity * line.unitPrice;
     subtotal += lineSubtotal;
-
-    if (line.bulkDiscountEligible && line.quantity >= settings.bulkDiscountThreshold) {
-      bulkDiscountAmount += lineSubtotal * (settings.bulkDiscountRate / 100);
-    }
+    if (line.cylinderEligible) lpgSubtotal += lineSubtotal;
 
     const returnedCylinderQty = Math.min(
       Math.max(line.returnedCylinderQty ?? 0, 0),
       line.quantity,
     );
-    if (line.bulkDiscountEligible) {
+    if (line.cylinderEligible) {
       cylinderFee += settings.cylinderFee * (line.quantity - returnedCylinderQty);
     }
   }
 
-  const seniorDiscountAmount = settings.seniorDiscount
-    ? subtotal * (settings.seniorDiscountRate / 100)
-    : 0;
-  const discountedSubtotal = subtotal - bulkDiscountAmount;
+  let remainingLpgSubtotal = lpgSubtotal;
+  const lpgUnits = lines.reduce((sum, line) => sum + (line.cylinderEligible ? line.quantity : 0), 0);
+  const appliedDiscounts = (settings.catalogDiscounts ?? []).map((discount) => {
+    const thresholdMet = !discount.threshold_units || lpgUnits >= discount.threshold_units;
+    const discountAmount = thresholdMet
+      ? Math.min(remainingLpgSubtotal, discount.type === "PERCENTAGE" ? remainingLpgSubtotal * discount.value / 100 : discount.value)
+      : 0;
+    const roundedDiscountAmount = round2(discountAmount);
+    remainingLpgSubtotal = Math.max(0, remainingLpgSubtotal - roundedDiscountAmount);
+    return { discount_id: discount.discount_id, code: discount.code, name: discount.name, amount: roundedDiscountAmount, threshold_met: thresholdMet };
+  });
+  const catalogDiscountAmount = appliedDiscounts.reduce((sum, discount) => sum + discount.amount, 0);
   // Product prices include VAT. Discounts reduce the VAT-inclusive product
   // amount; cylinder deposits are added separately and do not affect VAT.
-  const taxableSubtotal = discountedSubtotal - seniorDiscountAmount;
+  const taxableSubtotal = subtotal - lpgSubtotal + remainingLpgSubtotal;
   const vatAmount = calculateVatAmount(taxableSubtotal, settings.vatRate);
-  const discountAmount = bulkDiscountAmount + seniorDiscountAmount;
+  const discountAmount = catalogDiscountAmount;
   const total = subtotal + cylinderFee - discountAmount;
 
   return {
     subtotal: round2(subtotal),
-    bulkDiscountAmount: round2(bulkDiscountAmount),
-    seniorDiscountAmount: round2(seniorDiscountAmount),
+    catalogDiscountAmount: round2(catalogDiscountAmount),
+    appliedDiscounts,
     discountAmount: round2(discountAmount),
     cylinderFee: round2(cylinderFee),
-    returnedCylinderQty: lines.reduce((sum, line) => sum + Math.min(Math.max(line.returnedCylinderQty ?? 0, 0), line.quantity), 0),
+    returnedCylinderQty: lines.reduce((sum, line) => sum + (line.cylinderEligible ? Math.min(Math.max(line.returnedCylinderQty ?? 0, 0), line.quantity) : 0), 0),
     taxableSubtotal: round2(taxableSubtotal),
     vatAmount: round2(vatAmount),
     total: round2(total),

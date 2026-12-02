@@ -237,6 +237,17 @@ function SuppliersPageView() {
         onConfirm={() => { if (reactivateTarget) void setSupplierStatus(reactivateTarget, "active"); }}
         onCancel={() => { if (!statusBusy) { setReactivateTarget(null); setActionError(""); } }}
       />
+      <ConfirmDialog
+        open={archiveTarget !== null}
+        title={archiveTarget ? `Archive ${archiveTarget.name}?` : "Archive Supplier?"}
+        message={archiveTarget ? <span>Are you sure you want to archive this supplier? Their purchase history and records will remain preserved.{actionError ? <span role="alert" className="mt-2 block text-rose-600">{actionError}</span> : null}</span> : null}
+        confirmLabel="Archive"
+        cancelLabel="Cancel"
+        tone="danger"
+        busy={statusBusy}
+        onConfirm={() => { if (archiveTarget) void setSupplierStatus(archiveTarget, "inactive"); }}
+        onCancel={() => { if (!statusBusy) { setArchiveTarget(null); setActionError(""); } }}
+      />
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="text-sm uppercase tracking-[0.3em] text-blue-600">
@@ -248,7 +259,7 @@ function SuppliersPageView() {
           </p>
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          <div className="flex flex-wrap items-center gap-2">
+          {!showForm ? <div className="flex flex-wrap items-center gap-2">
             <label className="flex items-center gap-2 text-sm text-slate-600">
               <span className="sr-only">Filter suppliers</span>
               <select
@@ -271,7 +282,7 @@ function SuppliersPageView() {
                 className="w-56 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 placeholder:text-slate-400"
               />
             </label>
-          </div>
+          </div> : null}
           <button
             type="button"
             onClick={() => {
@@ -288,7 +299,7 @@ function SuppliersPageView() {
             }}
             className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700"
           >
-            New Supplier
+            {showForm ? "Close Form" : "New Supplier"}
           </button>
         </div>
       </div>
@@ -303,7 +314,7 @@ function SuppliersPageView() {
           </p>
           <div className="grid gap-4 md:grid-cols-2">
             <SupplierInput label="Supplier Name" required error={fieldErrors.name}>
-              <input className={supplierInputClass(fieldErrors.name)} value={form.name} onChange={(e) => updateField("name", e.target.value)} />
+              <input autoFocus className={supplierInputClass(fieldErrors.name)} value={form.name} onChange={(e) => updateField("name", e.target.value)} />
             </SupplierInput>
             <SupplierInput label="Contact Person" required error={fieldErrors.contact_person}>
               <input className={supplierInputClass(fieldErrors.contact_person)} value={form.contact_person} onChange={(e) => updateField("contact_person", e.target.value)} />
@@ -387,7 +398,7 @@ function SuppliersPageView() {
         <p role="alert" className="mb-4 text-sm text-rose-600">{actionError}</p>
       ) : null}
 
-      {loading ? (
+      {!showForm ? loading ? (
         <p className="text-slate-500">Loading…</p>
       ) : visibleSuppliers.length === 0 ? (
         <p className="text-slate-500">No suppliers found.</p>
@@ -444,7 +455,7 @@ function SuppliersPageView() {
             </div>
           ))}
         </div>
-      )}
+      ) : null}
 
       {viewingSupplier ? (
         <div
@@ -477,19 +488,6 @@ function SuppliersPageView() {
         </div>
       ) : null}
 
-      {archiveTarget ? (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-sm" onMouseDown={(event) => { if (event.target === event.currentTarget && !statusBusy) setArchiveTarget(null); }}>
-          <section role="alertdialog" aria-modal="true" aria-labelledby="archive-supplier-title" className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
-            <h2 id="archive-supplier-title" className="text-xl font-semibold text-slate-900">Archive {archiveTarget.name}?</h2>
-            <p className="mt-3 text-sm leading-6 text-slate-600">Are you sure you want to archive this supplier? Their purchase history and records will remain preserved.</p>
-            {actionError ? <p role="alert" className="mt-3 text-sm text-rose-600">{actionError}</p> : null}
-            <div className="mt-6 flex justify-end gap-3">
-              <button type="button" disabled={statusBusy} onClick={() => setArchiveTarget(null)} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50">Cancel</button>
-              <button type="button" disabled={statusBusy} onClick={() => void setSupplierStatus(archiveTarget, "inactive")} className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-50">{statusBusy ? "Archiving…" : "Archive"}</button>
-            </div>
-          </section>
-        </div>
-      ) : null}
     </div>
   );
 }

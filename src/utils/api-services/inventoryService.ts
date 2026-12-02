@@ -3,6 +3,7 @@ export async function adjustStock(
   adjustment: number,
   reason: string,
   stockType: "new" | "old",
+  mode: "ADD" | "DEDUCT" = "DEDUCT",
 ) {
   const res = await fetch(`/api/inventory/${productId}/adjust`, {
     method: "POST",
@@ -12,6 +13,7 @@ export async function adjustStock(
       adjustmentQuantity: adjustment,
       stockTier: stockType.toUpperCase(),
       reason,
+      mode,
     }),
   });
   const responseText = await res.text();

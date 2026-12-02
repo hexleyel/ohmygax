@@ -3,6 +3,7 @@ import bcrypt from "bcrypt";
 import db from "@/lib/db";
 import { AuthError, requireAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
+import { getActiveCashSession, isCashierLockedForToday } from "@/lib/cashierShift";
 
 const MAX_ATTEMPTS = 3;
 const LOCKOUT_MS = 60_000;
@@ -10,6 +11,12 @@ const LOCKOUT_MS = 60_000;
 export async function POST(req: NextRequest) {
   try {
     const session = requireAuth(req);
+    if (session.role === "cashier" && await isCashierLockedForToday(session.user_id)) {
+      return NextResponse.json({ error: "Your shift has ended for today. Item voids are locked until tomorrow." }, { status: 403 });
+    }
+    if (!await getActiveCashSession(session.user_id)) {
+      return NextResponse.json({ error: "No active cash shift. Open a shift in Cash Management before voiding items." }, { status: 403 });
+    }
     const body = await req.json().catch(() => null);
     const product_id = Number(body?.product_id);
     const quantity = Number(body?.quantity);

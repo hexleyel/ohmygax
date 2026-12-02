@@ -26,7 +26,7 @@ enum POStatus {
   issued
   pending
   back_order @map("back-order")
-  completed @map("received")
+  completed  @map("received")
   cancelled
 }
 
@@ -56,6 +56,7 @@ model Category {
   category_id Int      @id @default(autoincrement())
   code        String   @unique @db.VarChar(40)
   name        String   @db.VarChar(80)
+  prefixCode  String   @unique @map("prefix_code") @db.VarChar(10)
   /// Drives the cylinder-only rules: exchange fee, full/empty tracking.
   is_cylinder Boolean  @default(false)
   status      String   @default("active") @db.VarChar(20)
@@ -88,12 +89,13 @@ model User {
   security_answer_hash String?  @db.VarChar(255)
   created_at           DateTime @default(now())
 
-  transactions Transaction[]
-  cashSessions CashSession[]
-  auditLogs    AuditLog[]
-  zReports     ZReport[]
+  transactions   Transaction[]
+  cashSessions   CashSession[]
+  auditLogs      AuditLog[]
+  zReports       ZReport[]
   purchaseOrders PurchaseOrder[]
-  priceHistory PriceHistory[]
+  priceHistory   PriceHistory[] @relation("PriceHistoryChangedBy")
+  authorizedPriceHistory PriceHistory[] @relation("PriceHistoryAuthorizedBy")
 
   @@map("users")
 }
@@ -115,24 +117,24 @@ model Supplier {
 }
 
 model Product {
-  product_id        Int             @id @default(autoincrement())
-  sku               String          @unique @db.VarChar(60)
-  name              String          @db.VarChar(160)
-  category          String          @db.VarChar(40)
-  uom               String          @db.VarChar(20)
-  base_price        Decimal         @default(0) @db.Decimal(12, 2)
-  margin_pct        Decimal         @default(0) @db.Decimal(5, 2)
-  selling_price     Decimal         @default(0) @db.Decimal(12, 2)
-  stock_qty         Int             @default(0)
-  new_stock_qty     Int             @default(0)
-  old_stock_qty     Int             @default(0)
-  full_qty          Int             @default(0)
-  empty_qty         Int             @default(0)
-  min_stock         Int             @default(0)
-  max_stock         Int             @default(0)
-  location          String?         @db.VarChar(80)
-  status            String          @default("active") @db.VarChar(20)
-  created_at        DateTime        @default(now())
+  product_id        Int       @id @default(autoincrement())
+  sku               String    @unique @db.VarChar(60)
+  name              String    @db.VarChar(160)
+  category          String    @db.VarChar(40)
+  uom               String    @db.VarChar(20)
+  base_price        Decimal   @default(0) @db.Decimal(12, 2)
+  margin_pct        Decimal   @default(0) @db.Decimal(5, 2)
+  selling_price     Decimal   @default(0) @db.Decimal(12, 2)
+  stock_qty         Int       @default(0)
+  new_stock_qty     Int       @default(0)
+  old_stock_qty     Int       @default(0)
+  full_qty          Int       @default(0)
+  empty_qty         Int       @default(0)
+  min_stock         Int       @default(0)
+  max_stock         Int       @default(0)
+  location          String?   @db.VarChar(80)
+  status            String    @default("active") @db.VarChar(20)
+  created_at        DateTime  @default(now())
   last_restocked_at DateTime?
 
   suppliers          ProductSupplier[]
@@ -147,14 +149,17 @@ model Product {
 }
 
 model WarehouseLocation {
-  location_id   Int      @id @default(autoincrement())
-  code          String   @unique @db.VarChar(80)
-  location_type String   @db.VarChar(20)
-  status        String   @default("active") @db.VarChar(20)
+  location_id   Int       @id @default(autoincrement())
+  code          String    @unique @db.VarChar(80)
+  name          String    @default("") @db.VarChar(120)
+  zone          String?   @db.VarChar(120)
+  capacity      Int?
+  location_type String    @db.VarChar(20)
+  status        String    @default("active") @db.VarChar(20)
   archived_at   DateTime?
-  created_at    DateTime @default(now())
+  created_at    DateTime  @default(now())
 
-  inventoryLogs InventoryLog[]
+  inventoryLogs      InventoryLog[]
   purchaseOrderItems PurchaseOrderItem[]
 
   @@map("warehouse_locations")
@@ -172,42 +177,43 @@ model ProductSupplier {
 }
 
 model PurchaseOrder {
-  po_id        Int                 @id @default(autoincrement())
-  supplier_id  Int
-  supplier     Supplier            @relation(fields: [supplier_id], references: [supplier_id])
-  order_date   DateTime            @default(now())
+  po_id              Int                 @id @default(autoincrement())
+  supplier_id        Int
+  supplier           Supplier            @relation(fields: [supplier_id], references: [supplier_id])
+  order_date         DateTime            @default(now())
   estimated_delivery DateTime?
-  total_amount Decimal             @default(0) @db.Decimal(12, 2)
-  status       String              @default("pending") @db.VarChar(20)
-  received_at  DateTime?
-  reference_no String?             @db.VarChar(40)
-  created_by   Int?
-  createdBy    User?               @relation(fields: [created_by], references: [user_id])
-  cancelled_at DateTime?
-  items        PurchaseOrderItem[]
+  total_amount       Decimal             @default(0) @db.Decimal(12, 2)
+  status             String              @default("pending") @db.VarChar(20)
+  received_at        DateTime?
+  reference_no       String?             @db.VarChar(40)
+  created_by         Int?
+  createdBy          User?               @relation(fields: [created_by], references: [user_id])
+  cancelled_at       DateTime?
+  items              PurchaseOrderItem[]
 
   @@map("purchase_orders")
 }
 
 model PurchaseOrderItem {
-  id            Int           @id @default(autoincrement())
-  po_id         Int
-  product_id    Int
-  quantity      Int           @default(0)
-  unit_cost     Decimal       @default(0) @db.Decimal(12, 2)
-  received_qty   Int           @default(0)
+  id                    Int                @id @default(autoincrement())
+  po_id                 Int
+  product_id            Int
+  quantity              Int                @default(0)
+  unit_cost             Decimal            @default(0) @db.Decimal(12, 2)
+  expected_total        Decimal?           @map("expected_total") @db.Decimal(14, 2)
+  received_qty          Int                @default(0)
   /// Structured receiving discrepancies, kept as counts rather than prose so
   /// they can be reported on. receive_note carries the explanation.
-  missing_qty    Int           @default(0)
-  damaged_qty    Int           @default(0)
-  excess_qty     Int           @default(0)
-  receive_status String        @default("pending") @db.VarChar(20)
-  receive_note   String?       @db.Text
-  received_at    DateTime?
+  missing_qty           Int                @default(0)
+  damaged_qty           Int                @default(0)
+  excess_qty            Int                @default(0)
+  receive_status        String             @default("pending") @db.VarChar(20)
+  receive_note          String?            @db.Text
+  received_at           DateTime?
   warehouse_location_id Int?
-  warehouseLocation WarehouseLocation? @relation(fields: [warehouse_location_id], references: [location_id], onDelete: SetNull)
-  purchaseOrder PurchaseOrder @relation(fields: [po_id], references: [po_id])
-  product       Product       @relation(fields: [product_id], references: [product_id])
+  warehouseLocation     WarehouseLocation? @relation(fields: [warehouse_location_id], references: [location_id], onDelete: SetNull)
+  purchaseOrder         PurchaseOrder      @relation(fields: [po_id], references: [po_id])
+  product               Product            @relation(fields: [product_id], references: [product_id])
 
   @@map("purchase_order_items")
 }
@@ -229,80 +235,104 @@ model Customer {
 }
 
 model Delivery {
-  delivery_id    Int            @id @default(autoincrement())
-  customer_id    Int
-  customer       Customer       @relation(fields: [customer_id], references: [customer_id])
-  address        String         @db.Text
-  status         String         @default("pending") @db.VarChar(30)
-  eta            DateTime?
-  delivery_fee   Decimal        @default(0) @db.Decimal(12, 2)
-  total_amount   Decimal        @default(0) @db.Decimal(12, 2)
-  created_at     DateTime       @default(now())
-  completed_at   DateTime?
-  reference_no   String?        @db.VarChar(40)
-  sales_order_no String?        @db.VarChar(40)
-  notes          String?        @db.Text
-  payment_method String?        @db.VarChar(20)
-  gcash_mobile   String?        @db.VarChar(20)
-  gcash_reference String?       @db.VarChar(40)
-  session_id     Int?
-  session        CashSession?    @relation(fields: [session_id], references: [session_id])
-  transaction    Transaction?
-  items          DeliveryItem[]
+  delivery_id     Int            @id @default(autoincrement())
+  customer_id     Int
+  customer        Customer       @relation(fields: [customer_id], references: [customer_id])
+  address         String         @db.Text
+  status          String         @default("pending") @db.VarChar(30)
+  eta             DateTime?
+  delivery_fee    Decimal        @default(0) @db.Decimal(12, 2)
+  discount_amount Decimal        @default(0) @db.Decimal(12, 2)
+  total_amount    Decimal        @default(0) @db.Decimal(12, 2)
+  created_at      DateTime       @default(now())
+  completed_at    DateTime?
+  reference_no    String?        @db.VarChar(40)
+  sales_order_no  String?        @db.VarChar(40)
+  notes           String?        @db.Text
+  payment_method  String?        @db.VarChar(20)
+  gcash_mobile    String?        @db.VarChar(20)
+  gcash_reference String?        @db.VarChar(40)
+  session_id      Int?
+  session         CashSession?   @relation(fields: [session_id], references: [session_id])
+  transaction     Transaction?
+  items           DeliveryItem[]
+  appliedDiscounts DeliveryDiscount[]
 
   @@map("deliveries")
 }
 
 model DeliveryItem {
-  id          Int      @id @default(autoincrement())
-  delivery_id Int
-  product_id  Int
-  quantity    Int      @default(0)
-  without_cylinder_qty Int @default(0)
-  returned_cylinder_qty Int @default(0)
-  cylinder_fee Decimal  @default(0) @db.Decimal(12, 2)
-  delivery    Delivery @relation(fields: [delivery_id], references: [delivery_id])
-  product     Product  @relation(fields: [product_id], references: [product_id])
+  id                    Int      @id @default(autoincrement())
+  delivery_id           Int
+  product_id            Int
+  quantity              Int      @default(0)
+  without_cylinder_qty  Int      @default(0)
+  returned_cylinder_qty Int      @default(0)
+  cylinder_fee          Decimal  @default(0) @db.Decimal(12, 2)
+  delivery              Delivery @relation(fields: [delivery_id], references: [delivery_id])
+  product               Product  @relation(fields: [product_id], references: [product_id])
 
   @@map("delivery_items")
 }
 
+model DeliveryDiscount {
+  delivery_discount_id Int       @id @default(autoincrement())
+  delivery_id          Int
+  discount_id          Int?
+  sequence             Int       @default(0)
+  code                 String    @db.VarChar(20)
+  name                 String    @db.VarChar(120)
+  type                 String    @db.VarChar(20)
+  value                Decimal   @db.Decimal(8, 2)
+  amount               Decimal   @db.Decimal(12, 2)
+  delivery             Delivery  @relation(fields: [delivery_id], references: [delivery_id], onDelete: Cascade)
+  discount             Discount? @relation(fields: [discount_id], references: [discount_id], onDelete: SetNull)
+
+  @@index([delivery_id])
+  @@map("delivery_discounts")
+}
+
 model CashSession {
-  session_id          Int       @id @default(autoincrement())
+  session_id          Int        @id @default(autoincrement())
   user_id             Int
-  user                User      @relation(fields: [user_id], references: [user_id])
-  beginning_balance   Decimal   @default(0) @db.Decimal(12, 2)
-  opened_at           DateTime  @default(now())
+  user                User       @relation(fields: [user_id], references: [user_id])
+  beginning_balance   Decimal    @default(0) @db.Decimal(12, 2)
+  opened_at           DateTime   @default(now())
   closed_at           DateTime?
-  actual_cash_counted Decimal?  @db.Decimal(12, 2)
+  actual_cash_counted Decimal?   @db.Decimal(12, 2)
   cash_denominations  Json?
-  status              String    @default("open") @db.VarChar(20)
+  x_report_generated_at DateTime?
+  x_report_snapshot    Json?
+  status              String     @default("open") @db.VarChar(20)
   deliveries          Delivery[]
 
   @@map("cash_sessions")
 }
 
 model Transaction {
-  transaction_id   Int                 @id @default(autoincrement())
-  user_id          Int
-  user             User                @relation(fields: [user_id], references: [user_id])
-  transaction_date DateTime            @default(now())
-  subtotal         Decimal             @default(0) @db.Decimal(12, 2)
-  discount_amount  Decimal             @default(0) @db.Decimal(12, 2)
-  cylinder_fee     Decimal             @default(0) @db.Decimal(12, 2)
-  vat_amount       Decimal             @default(0) @db.Decimal(12, 2)
-  total_amount     Decimal             @default(0) @db.Decimal(12, 2)
-  payment_method   String              @db.VarChar(20)
-  cash_received    Decimal?            @db.Decimal(12, 2)
-  change_amount    Decimal?            @db.Decimal(12, 2)
-  voided           Boolean             @default(false)
-  reference_no     String?             @db.VarChar(40)
-  gcash_reference  String?             @db.VarChar(40)
-  gcash_mobile     String?             @db.VarChar(20)
-  session_id       Int?
-  source_delivery_id Int?      @unique
-  sourceDelivery   Delivery?   @relation(fields: [source_delivery_id], references: [delivery_id])
-  details          TransactionDetail[]
+  transaction_id     Int                   @id @default(autoincrement())
+  user_id            Int
+  user               User                  @relation(fields: [user_id], references: [user_id])
+  transaction_date   DateTime              @default(now())
+  subtotal           Decimal               @default(0) @db.Decimal(12, 2)
+  discount_amount    Decimal               @default(0) @db.Decimal(12, 2)
+  cylinder_fee       Decimal               @default(0) @db.Decimal(12, 2)
+  vat_amount         Decimal               @default(0) @db.Decimal(12, 2)
+  total_amount       Decimal               @default(0) @db.Decimal(12, 2)
+  payment_method     String                @db.VarChar(20)
+  cash_received      Decimal?              @db.Decimal(12, 2)
+  change_amount      Decimal?              @db.Decimal(12, 2)
+  voided             Boolean               @default(false)
+  reference_no       String?               @db.VarChar(40)
+  gcash_reference    String?               @db.VarChar(40)
+  gcash_mobile       String?               @db.VarChar(20)
+  session_id         Int?
+  discount_id        Int?
+  discount           Discount?             @relation(fields: [discount_id], references: [discount_id], onDelete: SetNull)
+  appliedDiscounts   TransactionDiscount[]
+  source_delivery_id Int?                  @unique
+  sourceDelivery     Delivery?             @relation(fields: [source_delivery_id], references: [delivery_id])
+  details            TransactionDetail[]
 
   @@map("transactions")
 }
@@ -323,20 +353,19 @@ model TransactionDetail {
 }
 
 model InventoryLog {
-  log_id      Int      @id @default(autoincrement())
-  product_id  Int
-  product     Product  @relation(fields: [product_id], references: [product_id])
+  log_id                Int                @id @default(autoincrement())
+  product_id            Int
+  product               Product            @relation(fields: [product_id], references: [product_id])
   warehouse_location_id Int?
-  warehouseLocation WarehouseLocation? @relation(fields: [warehouse_location_id], references: [location_id], onDelete: SetNull)
-  change_type String   @db.VarChar(30)
-  quantity    Int      @default(0)
-  reason      String?  @db.VarChar(255)
-  ref_type    String?  @db.VarChar(30)
-  ref_id      Int?
-  created_at  DateTime @default(now())
+  warehouseLocation     WarehouseLocation? @relation(fields: [warehouse_location_id], references: [location_id], onDelete: SetNull)
+  change_type           String             @db.VarChar(30)
+  quantity              Int                @default(0)
+  reason                String?            @db.VarChar(255)
+  ref_type              String?            @db.VarChar(30)
+  ref_id                Int?
+  created_at            DateTime           @default(now())
 
   @@index([warehouse_location_id])
-
   @@map("inventory_logs")
 }
 
@@ -354,18 +383,23 @@ model AuditLog {
 }
 
 model PriceHistory {
-  history_id              Int      @id @default(autoincrement())
-  product_id              Int
-  changed_by_id            Int
-  previous_base_price      Decimal  @db.Decimal(12, 2)
-  new_base_price           Decimal  @db.Decimal(12, 2)
-  previous_margin_pct      Decimal  @db.Decimal(5, 2)
-  new_margin_pct           Decimal  @db.Decimal(5, 2)
-  previous_selling_price   Decimal  @db.Decimal(12, 2)
-  new_selling_price        Decimal  @db.Decimal(12, 2)
-  changed_at               DateTime @default(now())
-  product                  Product  @relation(fields: [product_id], references: [product_id], onDelete: Cascade)
-  changedBy                User     @relation(fields: [changed_by_id], references: [user_id])
+  history_id             Int      @id @default(autoincrement())
+  product_id             Int
+  changed_by_id          Int
+  changed_by_role        Role     @default(admin)
+  authorized_by_id       Int?
+  source                 String   @default("Price Management") @db.VarChar(40)
+  context                String?  @db.VarChar(255)
+  previous_base_price    Decimal  @db.Decimal(12, 2)
+  new_base_price         Decimal  @db.Decimal(12, 2)
+  previous_margin_pct    Decimal  @db.Decimal(5, 2)
+  new_margin_pct         Decimal  @db.Decimal(5, 2)
+  previous_selling_price Decimal  @db.Decimal(12, 2)
+  new_selling_price      Decimal  @db.Decimal(12, 2)
+  changed_at             DateTime @default(now())
+  product                Product  @relation(fields: [product_id], references: [product_id], onDelete: Cascade)
+  changedBy              User     @relation("PriceHistoryChangedBy", fields: [changed_by_id], references: [user_id])
+  authorizedBy           User?    @relation("PriceHistoryAuthorizedBy", fields: [authorized_by_id], references: [user_id])
 
   @@index([product_id, changed_at])
   @@index([changed_at])
@@ -379,17 +413,57 @@ model Settings {
   @@map("settings")
 }
 
+model Discount {
+  discount_id          Int                   @id @default(autoincrement())
+  code                 String                @unique @db.VarChar(20)
+  name                 String                @db.VarChar(120)
+  type                 String                @db.VarChar(20)
+  value                Decimal               @db.Decimal(10, 2)
+  threshold_units      Int?
+  status               String                @default("ACTIVE") @db.VarChar(20)
+  created_at           DateTime              @default(now())
+  transactions         Transaction[]
+  transactionDiscounts TransactionDiscount[]
+  deliveryDiscounts    DeliveryDiscount[]
+
+  @@map("discounts")
+}
+
+model TransactionDiscount {
+  transaction_discount_id Int         @id @default(autoincrement())
+  transaction_id          Int
+  discount_id             Int
+  amount                  Decimal     @db.Decimal(12, 2)
+  transaction             Transaction @relation(fields: [transaction_id], references: [transaction_id], onDelete: Cascade)
+  discount                Discount    @relation(fields: [discount_id], references: [discount_id], onDelete: Restrict)
+
+  @@unique([transaction_id, discount_id])
+  @@map("transaction_discounts")
+}
+
+model StockAdjustmentReason {
+  reason_id   Int      @id @default(autoincrement())
+  code        String   @unique @db.VarChar(20)
+  name        String   @db.VarChar(120)
+  description String?  @db.Text
+  direction   String   @default("BOTH") @db.VarChar(10)
+  status      String   @default("ACTIVE") @db.VarChar(20)
+  created_at  DateTime @default(now())
+
+  @@map("stock_adjustment_reasons")
+}
+
 model ZReport {
-  report_id         Int      @id @default(autoincrement())
-  user_id           Int
-  user              User     @relation(fields: [user_id], references: [user_id])
-  generated_at      DateTime @default(now())
-  since             DateTime
-  transaction_count Int      @default(0)
-  total_sales       Decimal  @default(0) @db.Decimal(12, 2)
-  total_vat         Decimal  @default(0) @db.Decimal(12, 2)
-  cash_sales        Decimal  @default(0) @db.Decimal(12, 2)
-  gcash_sales       Decimal  @default(0) @db.Decimal(12, 2)
+  report_id          Int      @id @default(autoincrement())
+  user_id            Int
+  user               User     @relation(fields: [user_id], references: [user_id])
+  generated_at       DateTime @default(now())
+  since              DateTime
+  transaction_count  Int      @default(0)
+  total_sales        Decimal  @default(0) @db.Decimal(12, 2)
+  total_vat          Decimal  @default(0) @db.Decimal(12, 2)
+  cash_sales         Decimal  @default(0) @db.Decimal(12, 2)
+  gcash_sales        Decimal  @default(0) @db.Decimal(12, 2)
   cash_denominations Json?
 
   @@map("z_reports")

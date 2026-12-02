@@ -26,10 +26,13 @@ export async function PUT(req: NextRequest) {
   try {
     const session = requireAuth(req, "admin");
     const body = await req.json() as Record<string, string>;
-    const entries = Object.entries(body).filter(([key]) => key in DEFAULT_SETTINGS);
-    if (entries.length !== Object.keys(body).length) {
+    const providedEntries = Object.entries(body).filter(([key]) => key in DEFAULT_SETTINGS);
+    if (providedEntries.length !== Object.keys(body).length) {
       return NextResponse.json({ error: "Unknown setting." }, { status: 400 });
     }
+    // These legacy values remain readable for existing POS/Delivery calculations,
+    // but are managed outside Settings and must not be overwritten here.
+    const entries = providedEntries.filter(([key]) => !["bulk_discount_threshold", "bulk_discount_rate", "senior_discount_rate"].includes(key));
     if (entries.some(([key, value]) => key === "delivery_fee_per_unit" && (!Number.isFinite(Number(value)) || Number(value) < 0))) {
       return NextResponse.json({ error: "Delivery fee must be a non-negative number." }, { status: 400 });
     }

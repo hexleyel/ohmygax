@@ -6,12 +6,14 @@ import { getSettings } from "@/utils/api-services/settingsService";
 import { checkout, recordVoidedItem } from "@/utils/api-services/posService";
 import Link from "next/link";
 import { calculateCartTotals } from "@/lib/calc";
+import { isCylinderProduct } from "@/lib/productCategories";
 import { getCashSessionStatus } from "@/utils/api-services/cashSessionService";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import { useSession } from "@/context/SessionContext";
-import { amount, peso } from "@/lib/format";
+import { amount, formatDateMDY, peso } from "@/lib/format";
 import { isValidPhMobile, PH_MOBILE_HINT } from "@/lib/validation";
 import Pagination, { clampPage, pageSlice } from "@/components/Pagination";
+import { productStockStatus, productStockStatusLabel } from "@/lib/stockStatus";
 
 type Product = {
   product_id: number;
@@ -23,33 +25,45 @@ type Product = {
   selling_price: number;
   stock_qty: number;
   old_stock_qty: number;
+  min_stock: number;
 };
 
 type CartLine = {
   product: Product;
   quantity: number;
+  unitPrice: number;
+  quantityOverrideToken?: string;
+  unitPriceOverrideToken?: string;
   /** Empty cylinders returned with this line. */
   withoutCylinderQty: number;
+};
+
+type PosOverrideRequest = {
+  product: Product;
+  type: "quantity" | "unit_price";
+  quantity: string;
+  unitPrice: string;
 };
 
 type ProductTile =
   | { kind: "family"; key: "lpg" | "accessory"; variants: Product[] }
   | { kind: "product"; key: number; product: Product };
+type CatalogDiscount = { discount_id: number; code: string; name: string; type: "PERCENTAGE" | "FIXED"; value: number; threshold_units: number | null; status: string };
 
 const QUICK_AMOUNTS = [50, 100, 200, 500, 1000];
 
 export default function PosPage() {
   const { user } = useSession();
   const [products, setProducts] = useState<Product[]>([]);
-  const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
-  const [lastFilter, setLastFilter] = useState("");
   const [cart, setCart] = useState<Record<number, CartLine>>({});
   const [variantSelection, setVariantSelection] = useState<{
     family: "lpg" | "accessory";
     variants: Product[];
   } | null>(null);
-  const [seniorDiscount, setSeniorDiscount] = useState(false);
+  const [discounts, setDiscounts] = useState<CatalogDiscount[]>([]);
+  const [selectedDiscountIds, setSelectedDiscountIds] = useState<number[]>([]);
+  const [discountChoice, setDiscountChoice] = useState("");
   const [paymentMethod, setPaymentMethod] = useState<"cash" | "gcash">("cash");
   const [cashInput, setCashInput] = useState("");
   const [gcashMobile, setGcashMobile] = useState("");
@@ -59,6 +73,7 @@ export default function PosPage() {
   const [confirmOpen, setConfirmOpen] = useState(false);
   // Checkout requires an open shift, so surface that before a cart is built.
   const [shiftOpen, setShiftOpen] = useState<boolean | null>(null);
+  const [dailyLock, setDailyLock] = useState<{ date: string; report?: unknown } | null>(null);
   const [voidTargets, setVoidTargets] = useState<CartLine[]>([]);
   const [selectedVoidIds, setSelectedVoidIds] = useState<number[]>([]);
   const [voidPickerOpen, setVoidPickerOpen] = useState(false);
@@ -70,13 +85,28 @@ export default function PosPage() {
   const [voidBusy, setVoidBusy] = useState(false);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [overrideRequest, setOverrideRequest] = useState<PosOverrideRequest | null>(null);
+  const [overridePin, setOverridePin] = useState("");
+  const [overrideError, setOverrideError] = useState("");
+  const [overrideBusy, setOverrideBusy] = useState(false);
 
   useEffect(() => {
     listProducts().then(setProducts);
     getSettings().then(setSettings);
+    fetch("/api/discounts").then((response) => response.json()).then((rows) => { if (Array.isArray(rows)) setDiscounts(rows); }).catch(() => {});
     getCashSessionStatus()
-      .then((d) => setShiftOpen(Boolean(d.openSession)))
+      .then((d) => {
+        setShiftOpen(Boolean(d.openSession) && !d.dailyLock);
+        setDailyLock((d.dailyLock ?? null) as { date: string; report?: unknown } | null);
+      })
       .catch(() => setShiftOpen(null));
+    const refreshShift = () => getCashSessionStatus().then((d) => {
+      setShiftOpen(Boolean(d.openSession) && !d.dailyLock);
+      setDailyLock((d.dailyLock ?? null) as { date: string; report?: unknown } | null);
+    }).catch(() => setShiftOpen(false));
+    const timer = window.setInterval(refreshShift, 3000);
+    window.addEventListener("focus", refreshShift);
+    return () => { window.clearInterval(timer); window.removeEventListener("focus", refreshShift); };
   }, []);
 
   useEffect(() => {
@@ -125,15 +155,8 @@ export default function PosPage() {
   }
 
   const filteredProducts = useMemo(() => {
-    return products.filter((p) => {
-      if (Number(p.base_price) <= 0 || Number(p.selling_price) <= 0) return false;
-      const matchesSearch =
-        !search ||
-        p.name.toLowerCase().includes(search.toLowerCase()) ||
-        p.sku.toLowerCase().includes(search.toLowerCase());
-      return matchesSearch;
-    });
-  }, [products, search]);
+    return products.filter((product) => Number(product.base_price) > 0 && Number(product.selling_price) > 0);
+  }, [products]);
 
   const productTiles = useMemo<ProductTile[]>(() => {
     const lpgVariants = filteredProducts.filter((product) => product.category === "cylinder");
@@ -147,23 +170,28 @@ export default function PosPage() {
     ];
   }, [filteredProducts]);
 
-  // Narrowing the catalogue sends you back to the first page. Done during
-  // render rather than in an effect, so there is no second render pass.
-  const filterKey = search;
-  if (filterKey !== lastFilter) {
-    setLastFilter(filterKey);
-    setPage(1);
-  }
-
   // The grid pages at 10 so a long catalogue stays one screen tall.
   const currentPage = clampPage(page, productTiles.length);
   const pagedProductTiles = pageSlice(productTiles, currentPage);
 
   const cartLines = Object.values(cart);
   const itemCount = cartLines.reduce((sum, l) => sum + l.quantity, 0);
+  const hasLpgItems = cartLines.some((line) => line.quantity > 0 && isCylinderProduct({ category: line.product.category, sku: line.product.sku, name: line.product.name }));
 
   const configuredVatRate = Number(settings.vat_rate);
   const vatRate = Number.isFinite(configuredVatRate) ? configuredVatRate : 12;
+  const selectedDiscounts = useMemo(
+    () => selectedDiscountIds.map((id) => discounts.find((discount) => discount.discount_id === id)).filter((discount): discount is CatalogDiscount => Boolean(discount)),
+    [discounts, selectedDiscountIds],
+  );
+  const availableDiscounts = discounts.filter((discount) => discount.status === "ACTIVE" && !selectedDiscountIds.includes(discount.discount_id));
+
+  useEffect(() => {
+    if (!hasLpgItems) {
+      setSelectedDiscountIds([]);
+      setDiscountChoice("");
+    }
+  }, [hasLpgItems]);
 
   // Reuses the exact same math the server uses at checkout, so the preview
   // shown here can never drift from what actually gets charged.
@@ -172,20 +200,17 @@ export default function PosPage() {
       calculateCartTotals(
         cartLines.map((l) => ({
           quantity: l.quantity,
-          unitPrice: l.product.selling_price,
+          unitPrice: l.unitPrice,
           returnedCylinderQty: l.withoutCylinderQty,
-          bulkDiscountEligible: l.product.category === "cylinder",
+          cylinderEligible: isCylinderProduct({ category: l.product.category, sku: l.product.sku, name: l.product.name }),
         })),
         {
           vatRate,
           cylinderFee: Number(settings.cylinder_exchange_fee || 0),
-          bulkDiscountThreshold: Number(settings.bulk_discount_threshold || 5),
-          bulkDiscountRate: Number(settings.bulk_discount_rate || 0),
-          seniorDiscountRate: Number(settings.senior_discount_rate || 0),
-          seniorDiscount,
+          catalogDiscounts: selectedDiscounts.map((discount) => ({ ...discount, value: Number(discount.value) })),
         },
       ),
-    [cartLines, settings, seniorDiscount, vatRate],
+    [cartLines, settings, selectedDiscounts, vatRate],
   );
 
   const cashReceived = Number(cashInput || 0);
@@ -200,19 +225,31 @@ export default function PosPage() {
     (!gcashMobile.trim() || !isValidPhMobile(gcashMobile) || !gcashRef.trim());
   const paymentIncomplete = cashShort || gcashIncomplete;
   function addToCart(product: Product) {
+    if (shiftOpen !== true || dailyLock) return;
     if (Number(product.base_price) <= 0 || Number(product.selling_price) <= 0) return;
     const available = Number(product.old_stock_qty) || 0;
-    if (available <= 0) return;
+    const desiredQuantity = (cart[product.product_id]?.quantity ?? 0) + 1;
+    if (desiredQuantity > available) {
+      setOverrideRequest({ product, type: "quantity", quantity: String(desiredQuantity), unitPrice: "" });
+      setOverridePin("");
+      setOverrideError("");
+      return;
+    }
     setCart((current) => {
       const existing = current[product.product_id];
-      if (existing && existing.quantity >= available) return current;
       return {
         ...current,
         [product.product_id]: existing
           ? { ...existing, quantity: existing.quantity + 1 }
-          : { product, quantity: 1, withoutCylinderQty: 0 },
+          : { product, quantity: 1, unitPrice: Number(product.selling_price), withoutCylinderQty: 0 },
       };
     });
+  }
+
+  function requestPriceOverride(line: CartLine) {
+    setOverrideRequest({ product: line.product, type: "unit_price", quantity: "", unitPrice: line.unitPrice.toFixed(2) });
+    setOverridePin("");
+    setOverrideError("");
   }
 
   function openVariantPicker(family: "lpg" | "accessory", variants: Product[]) {
@@ -220,7 +257,6 @@ export default function PosPage() {
   }
 
   function selectVariant(product: Product) {
-    if ((Number(product.old_stock_qty) || 0) <= 0) return;
     addToCart(product);
     closeVariantPicker();
   }
@@ -240,21 +276,104 @@ export default function PosPage() {
   }
 
   function updateQuantity(productId: number, quantity: number) {
+    const lineNow = cart[productId];
+    if (!lineNow) return;
+    const requested = Number.isFinite(quantity) ? Math.floor(quantity) : 0;
+    if (requested > Number(lineNow.product.old_stock_qty)) {
+      setOverrideRequest({ product: lineNow.product, type: "quantity", quantity: String(requested), unitPrice: "" });
+      setOverridePin("");
+      setOverrideError("");
+      return;
+    }
     setCart((current) => {
       const line = current[productId];
       if (!line) return current;
-      const next = Number.isFinite(quantity) && quantity > 0
-        ? Math.min(Math.floor(quantity), Number(line.product.old_stock_qty) || 0)
-        : 0;
+      const next = requested > 0 ? requested : 0;
       return {
         ...current,
         [productId]: {
           ...line,
           quantity: next,
+          quantityOverrideToken: undefined,
           withoutCylinderQty: Math.min(line.withoutCylinderQty, next),
         },
       };
     });
+  }
+
+  async function confirmPosOverride() {
+    if (!overrideRequest) return;
+    const requestedQuantity = Number(overrideRequest.quantity);
+    const requestedPrice = Number(overrideRequest.unitPrice);
+    if (overrideRequest.type === "quantity" && (!Number.isInteger(requestedQuantity) || requestedQuantity < 1)) {
+      setOverrideError("Enter a positive whole-number quantity.");
+      return;
+    }
+    if (overrideRequest.type === "unit_price" && (!Number.isFinite(requestedPrice) || requestedPrice <= 0)) {
+      setOverrideError("Enter a valid unit price greater than 0.");
+      return;
+    }
+
+    setOverrideBusy(true);
+    setOverrideError("");
+    try {
+      const response = await fetch("/api/auth/verify-admin-pin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          pin: overridePin,
+          product_id: overrideRequest.product.product_id,
+          override_type: overrideRequest.type,
+          ...(overrideRequest.type === "quantity" ? { quantity: requestedQuantity } : { unit_price: requestedPrice }),
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || `Could not authorize the override (${response.status}).`);
+      const token = String(data.authorization || "");
+      if (!token) throw new Error("The server did not return an override authorization.");
+
+      if (overrideRequest.type === "quantity") {
+        setCart((current) => {
+          const existing = current[overrideRequest.product.product_id];
+          return {
+            ...current,
+            [overrideRequest.product.product_id]: existing
+              ? {
+                  ...existing,
+                  quantity: requestedQuantity,
+                  quantityOverrideToken: token,
+                  withoutCylinderQty: Math.min(existing.withoutCylinderQty, requestedQuantity),
+                }
+              : {
+                  product: overrideRequest.product,
+                  quantity: requestedQuantity,
+                  unitPrice: Number(overrideRequest.product.selling_price),
+                  quantityOverrideToken: token,
+                  withoutCylinderQty: 0,
+                },
+          };
+        });
+      } else {
+        setCart((current) => {
+          const existing = current[overrideRequest.product.product_id];
+          if (!existing) return current;
+          return {
+            ...current,
+            [overrideRequest.product.product_id]: {
+              ...existing,
+              unitPrice: Number(requestedPrice.toFixed(2)),
+              unitPriceOverrideToken: token,
+            },
+          };
+        });
+      }
+      setOverrideRequest(null);
+      setOverridePin("");
+    } catch (err) {
+      setOverrideError(err instanceof Error ? err.message : "Could not authorize the override.");
+    } finally {
+      setOverrideBusy(false);
+    }
   }
 
   function setWithoutCylinderQty(productId: number, value: number) {
@@ -271,6 +390,7 @@ export default function PosPage() {
   }
 
   async function confirmVoid(lines: CartLine[]) {
+    if (shiftOpen !== true || dailyLock) return;
     setVoidBusy(true);
     setVoidError("");
     const completedIds: number[] = [];
@@ -303,6 +423,7 @@ export default function PosPage() {
 
   async function handleCheckout() {
     setError("");
+    if (shiftOpen !== true || dailyLock) { setError("Open an active cash shift before processing POS transactions."); return; }
     if (itemCount <= 0) return;
     setSubmitting(true);
     // Snapshot the cart before it is cleared so the receipt can list what was sold.
@@ -311,7 +432,7 @@ export default function PosPage() {
       name: l.product.name,
       sku: l.product.sku,
       quantity: l.quantity,
-      unitPrice: l.product.selling_price,
+      unitPrice: l.unitPrice,
       returnedCylinderQty: l.withoutCylinderQty,
     }));
     try {
@@ -319,13 +440,16 @@ export default function PosPage() {
         items: activeCartLines.map((l) => ({
           product_id: l.product.product_id,
           quantity: l.quantity,
+          unit_price: l.unitPrice,
+          quantity_override_token: l.quantityOverrideToken,
+          unit_price_override_token: l.unitPriceOverrideToken,
           returned_cylinder_qty: l.withoutCylinderQty,
         })),
         payment_method: paymentMethod,
         cash_received: paymentMethod === "cash" ? cashReceived : undefined,
         gcash_mobile: paymentMethod === "gcash" ? gcashMobile.trim() : undefined,
         gcash_reference: paymentMethod === "gcash" ? gcashRef.trim() : undefined,
-        senior_discount: seniorDiscount,
+        discount_ids: selectedDiscountIds,
       });
       setReceipt({
         ...data,
@@ -339,7 +463,8 @@ export default function PosPage() {
       setCashInput("");
       setGcashMobile("");
       setGcashRef("");
-      setSeniorDiscount(false);
+      setSelectedDiscountIds([]);
+      setDiscountChoice("");
       listProducts().then(setProducts);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Checkout failed");
@@ -349,11 +474,16 @@ export default function PosPage() {
   }
 
   return (
-    <div className="flex h-[calc(100vh-3.5rem)] flex-col overflow-hidden bg-slate-50 p-6 pt-6 text-slate-900">
-      <div className="grid min-h-0 flex-1 gap-6 lg:grid-cols-[minmax(0,1fr)_420px]">
-        <div className="flex min-h-0 min-w-0 flex-col overflow-hidden">
-          {shiftOpen === false ? (
-            <div className="mb-6 flex w-full flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5">
+    <div className="flex min-h-[calc(100vh-3.5rem)] flex-col bg-slate-50 p-6 pt-4 text-slate-900">
+      <div className="grid flex-1 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_480px]">
+        <div className="flex min-w-0 flex-col">
+          {dailyLock ? (
+            <div className="mb-2 flex w-full flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5">
+              <p className="text-sm text-amber-900"><strong>Your shift ended for today ({formatDateMDY(dailyLock.date)}).</strong> Cashier operations reset tomorrow.</p>
+              <Link href="/transactions/xz-reports" className="shrink-0 rounded-lg bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-700">View X-Report</Link>
+            </div>
+          ) : shiftOpen !== true ? (
+            <div className="mb-2 flex w-full flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5">
               <p className="text-sm text-amber-900">
                 <strong>No active shift</strong>
               </p>
@@ -366,45 +496,34 @@ export default function PosPage() {
             </div>
           ) : null}
 
-          <div className="mb-4 flex justify-start">
-            <input
-              className="h-12 w-full max-w-xs rounded-lg border border-[#e2e8f0] bg-[#ffffff] px-4 text-base"
-              placeholder="Search products or product code..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </div>
-
-          <div className="grid grid-cols-2 gap-3 xl:grid-cols-3">
+          <div className="grid grid-cols-2 gap-2 xl:grid-cols-3">
             {productTiles.length === 0 ? (
               <div className="col-span-full rounded-xl border border-dashed border-[#e2e8f0] bg-white px-4 py-10 text-center">
                 <p className="text-sm font-medium text-slate-700">No products found.</p>
               </div>
             ) : pagedProductTiles.map((tile) => {
               if (tile.kind === "family") {
-                const available = tile.variants.reduce(
-                  (sum, product) => sum + Math.max(0, Number(product.old_stock_qty) || 0),
-                  0,
-                );
+                const available = tile.variants.reduce((sum, product) => sum + (Number(product.old_stock_qty) || 0), 0);
+                const stockStatus = productStockStatus(available, 0);
                 return (
                   <button
                     key={tile.key}
                     type="button"
-                    disabled={available <= 0}
-                    aria-label={`${tile.key === "lpg" ? "LPG" : "Accessories"}, ${tile.variants.length} ${tile.key === "lpg" ? "sizes" : "models"} available, ${available} units in stock`}
+                    disabled={shiftOpen !== true || Boolean(dailyLock)}
+                    aria-label={`${tile.key === "lpg" ? "LPG" : "Accessories"}, ${tile.variants.length} ${tile.key === "lpg" ? "sizes" : "models"} available, ${available} current stock`}
                     onClick={() => openVariantPicker(tile.key, tile.variants)}
-                    className={`flex min-h-32 flex-col rounded-xl border p-3 text-left transition ${available <= 0 ? "cursor-not-allowed border-red-200 bg-slate-50 opacity-80" : "border-[#e2e8f0] bg-white hover:border-blue-600"}`}
+                    className={`flex min-h-24 flex-col rounded-xl border p-2 text-left transition ${stockStatus === "negative" ? "border-violet-200 bg-violet-50 hover:border-violet-400" : stockStatus === "out" ? "border-red-200 bg-slate-50" : "border-[#e2e8f0] bg-white hover:border-blue-600"} disabled:cursor-not-allowed disabled:opacity-60`}
                   >
                     <span className="flex w-full items-center justify-between gap-2">
-                      <span className="max-w-[calc(100%-3rem)] min-w-0 truncate whitespace-nowrap rounded-full bg-blue-600/15 px-3 py-1 text-xs font-semibold uppercase text-blue-700">
+                      <span className="max-w-[calc(100%-3rem)] min-w-0 truncate whitespace-nowrap rounded-full bg-blue-600/15 px-2 py-0.5 text-[10px] font-semibold uppercase text-blue-700">
                         {tile.key === "lpg" ? "Cylinder" : "Accessory"}
                       </span>
-                      <span className={`shrink-0 rounded-full px-3 py-1 text-sm font-semibold ${available <= 0 ? "bg-red-100 text-red-700" : "bg-[#f1f5f9] text-slate-500"}`}>
-                        {available}
+                      <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold ${stockStatus === "negative" ? "bg-violet-100 text-violet-800" : stockStatus === "out" ? "bg-red-100 text-red-700" : "bg-[#f1f5f9] text-slate-500"}`}>
+                        {productStockStatusLabel(stockStatus)} · {available}
                       </span>
                     </span>
-                    <p className="mt-4 whitespace-nowrap text-lg font-bold leading-tight">{tile.key === "lpg" ? "LPG" : "Accessories"}</p>
-                    <p className="mt-2 text-sm text-slate-500">
+                    <p className="mt-2 whitespace-nowrap text-base font-bold leading-tight">{tile.key === "lpg" ? "LPG" : "Accessories"}</p>
+                    <p className="mt-1 text-xs text-slate-500">
                       {tile.variants.length} {tile.key === "lpg" ? "sizes" : "models"}
                     </p>
                   </button>
@@ -412,30 +531,31 @@ export default function PosPage() {
               }
 
               const product = tile.product;
+              const stockStatus = productStockStatus(product.old_stock_qty, product.min_stock);
               return (
                 <button
                   key={tile.key}
                   type="button"
-                  disabled={product.old_stock_qty <= 0}
-                  aria-label={product.old_stock_qty <= 0 ? `${product.name}, out of stock, transfer required` : `${product.name}, ${product.old_stock_qty} old stock available`}
+                  disabled={shiftOpen !== true || Boolean(dailyLock)}
+                  aria-label={`${product.name}, ${productStockStatusLabel(stockStatus)}, ${product.old_stock_qty} old stock`}
                   onClick={() => addToCart(product)}
-                  className={`flex min-h-32 flex-col rounded-xl border p-3 text-left transition ${product.old_stock_qty <= 0 ? "cursor-not-allowed border-red-200 bg-slate-50 opacity-80" : "border-[#e2e8f0] bg-[#ffffff] hover:border-blue-600"}`}
+                  className={`flex min-h-24 flex-col rounded-xl border p-2 text-left transition ${stockStatus === "negative" ? "border-violet-200 bg-violet-50 hover:border-violet-400" : stockStatus === "out" ? "border-red-200 bg-slate-50 hover:border-red-300" : stockStatus === "low" ? "border-amber-200 bg-amber-50/40 hover:border-amber-400" : "border-[#e2e8f0] bg-[#ffffff] hover:border-blue-600"} disabled:cursor-not-allowed disabled:opacity-60`}
                 >
                   <span className="flex w-full items-center justify-between gap-2">
-                    <span className="min-w-0 truncate whitespace-nowrap rounded-full bg-blue-600/15 px-3 py-1 text-xs font-semibold uppercase text-blue-700">
+                    <span className="min-w-0 truncate whitespace-nowrap rounded-full bg-blue-600/15 px-2 py-0.5 text-[10px] font-semibold uppercase text-blue-700">
                       {product.category}
                     </span>
-                    <span className={`shrink-0 rounded-full px-3 py-1 text-sm font-semibold ${product.old_stock_qty <= 0 ? "bg-red-100 text-red-700" : "bg-[#f1f5f9] text-slate-500"}`}>
-                      {Math.max(0, Number(product.old_stock_qty) || 0)}
+                    <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold ${stockStatus === "negative" ? "bg-violet-100 text-violet-800" : stockStatus === "out" ? "bg-red-100 text-red-700" : stockStatus === "low" ? "bg-amber-100 text-amber-800" : "bg-[#f1f5f9] text-slate-500"}`}>
+                      {productStockStatusLabel(stockStatus)} · {product.old_stock_qty}
                     </span>
                   </span>
-                  <p className="mt-5 break-words text-lg font-semibold leading-tight">{product.name}</p>
-                  <p className="mt-2 text-xl font-semibold tabular-nums text-slate-900">
+                  <p className="mt-2 break-words text-base font-semibold leading-tight">{product.name}</p>
+                  <p className="mt-1 text-lg font-semibold tabular-nums text-slate-900">
                     {peso(product.selling_price)}
                   </p>
-                  {product.old_stock_qty <= 0 ? (
-                    <span className="mt-2 block rounded-md bg-red-50 px-2 py-1 text-[10px] font-semibold leading-4 text-red-700">
-                      Out of Stock - Transfer Required
+                  {stockStatus !== "active" ? (
+                    <span className={`mt-2 block rounded-md px-2 py-1 text-[10px] font-semibold leading-4 ${stockStatus === "negative" ? "bg-violet-100 text-violet-800" : stockStatus === "out" ? "bg-red-50 text-red-700" : "bg-amber-50 text-amber-800"}`}>
+                      {productStockStatusLabel(stockStatus)}
                     </span>
                   ) : null}
                 </button>
@@ -450,7 +570,6 @@ export default function PosPage() {
               page={currentPage}
               total={productTiles.length}
               onChange={setPage}
-              largeControls
               summaryText={(first, last, total) =>
                 total <= 10
                   ? `${total} items available`
@@ -458,35 +577,43 @@ export default function PosPage() {
               }
             />
           )}
-          <section className="mt-6 flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[#e2e8f0] bg-white p-5" aria-label="Cart and order summary">
-            <div className="mb-4 flex items-center justify-between">
+          <section className="mt-2 flex min-h-0 flex-1 flex-col overflow-visible rounded-2xl border border-[#e2e8f0] bg-white p-4" aria-label="Cart and order summary">
+            <div className="mb-2 flex items-center justify-between">
               <h2 className="text-base font-semibold uppercase tracking-wide text-slate-600">Order ({itemCount} items)</h2>
               <span className="text-sm text-slate-500">{cartLines.length} products</span>
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[600px] border-collapse text-left">
-                <thead className="block bg-white"><tr className="grid grid-cols-[minmax(0,1fr)_180px_150px] border-b border-slate-200 text-xs font-bold uppercase tracking-wide text-slate-500">
-                  <th scope="col" className="px-3 py-3">Products&apos; name</th>
-                  <th scope="col" className="px-3 py-3 text-center">QTY</th>
-                  <th scope="col" className="px-3 py-3 text-right">Amount</th>
+            <div className="min-w-0">
+              <table className="w-full border-collapse text-left">
+                <thead className="block bg-white"><tr className="grid grid-cols-[minmax(0,1fr)_132px_95px_110px] border-b border-slate-200 text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                  <th scope="col" className="whitespace-nowrap px-2 py-2 text-left">PRODUCTS&apos; NAME</th>
+                  <th scope="col" className="whitespace-nowrap px-1 py-2 text-center">QTY</th>
+                  <th scope="col" className="whitespace-nowrap px-2 py-2 text-right">UNIT PRICE</th>
+                  <th scope="col" className="whitespace-nowrap px-2 py-2 text-right">AMOUNT</th>
                 </tr></thead>
-                <tbody className="block min-h-0 max-h-[240px] flex-1 overflow-y-auto">
+                <tbody className="block min-h-0 overflow-visible">
                   {cartLines.length === 0 ? (
-                    <tr className="grid grid-cols-[minmax(0,1fr)_180px_150px]"><td colSpan={3} className="px-3 py-8 text-center text-sm text-slate-500">Tap a product to add it to the order.</td></tr>
+                    <tr className="grid grid-cols-[minmax(0,1fr)_132px_95px_110px]"><td colSpan={4} className="px-3 py-8 text-center text-sm text-slate-500">Tap a product to add it to the order.</td></tr>
                   ) : cartLines.map((line) => (
-                    <tr key={line.product.product_id} className="grid grid-cols-[minmax(0,1fr)_180px_150px] border-b border-slate-100">
-                      <td className="px-3 py-3">
-                        <p className="font-semibold text-slate-800">{line.product.name}</p>
-                        {line.product.category === "cylinder" && line.withoutCylinderQty > 0 ? <p className="mt-1 text-xs text-slate-500">Cylinders returned: {line.withoutCylinderQty}</p> : null}
+                    <tr key={line.product.product_id} className="grid grid-cols-[minmax(0,1fr)_132px_95px_110px] items-center border-b border-slate-100">
+                      <td className="min-w-0 px-2 py-2">
+                        <p className="truncate font-semibold text-slate-800" title={line.product.name}>{line.product.name}</p>
+                        {line.quantity > line.product.old_stock_qty ? <p className="mt-1 text-[10px] font-semibold text-violet-700">Admin stock override</p> : null}
+                        {Math.round(line.unitPrice * 100) !== Math.round(Number(line.product.selling_price) * 100) ? <p className="mt-1 text-[10px] font-semibold text-blue-700">Admin price override</p> : null}
+                        {isCylinderProduct({ category: line.product.category, sku: line.product.sku, name: line.product.name }) && line.withoutCylinderQty > 0 ? <p className="mt-1 truncate text-xs text-slate-500">Cylinders returned: {line.withoutCylinderQty}</p> : null}
                       </td>
-                      <td className="px-3 py-3">
-                        <div role="group" aria-label={`Quantity of ${line.product.name}`} className="flex items-center justify-center gap-2">
-                          <button type="button" aria-label={`Decrease ${line.product.name} quantity`} disabled={line.quantity <= 1} onClick={() => updateQuantity(line.product.product_id, line.quantity - 1)} className="h-11 w-11 touch-manipulation rounded-md border border-slate-200 text-xl font-bold disabled:opacity-40">−</button>
-                          <input type="number" inputMode="numeric" min={1} max={line.product.old_stock_qty} aria-label={`${line.product.name} quantity`} value={line.quantity} onChange={(event) => { if (event.target.value !== "") updateQuantity(line.product.product_id, Number(event.target.value)); }} className="h-9 w-14 rounded-md border border-slate-200 text-center text-sm font-semibold tabular-nums" />
-                          <button type="button" aria-label={`Increase ${line.product.name} quantity`} disabled={line.quantity >= line.product.old_stock_qty} onClick={() => updateQuantity(line.product.product_id, line.quantity + 1)} className="h-11 w-11 touch-manipulation rounded-md border border-slate-200 text-xl font-bold disabled:opacity-40">+</button>
+                      <td className="px-1 py-2">
+                        <div role="group" aria-label={`Quantity of ${line.product.name}`} className="flex items-center justify-center gap-1">
+                          <button type="button" aria-label={`Decrease ${line.product.name} quantity`} disabled={line.quantity <= 1} onClick={() => updateQuantity(line.product.product_id, line.quantity - 1)} className="h-10 w-9 shrink-0 touch-manipulation rounded-md border border-slate-200 text-lg font-bold disabled:opacity-40">−</button>
+                          <input type="number" inputMode="numeric" min={1} aria-label={`${line.product.name} quantity`} value={line.quantity} onChange={(event) => { if (event.target.value !== "") updateQuantity(line.product.product_id, Number(event.target.value)); }} className="h-9 w-14 min-w-0 rounded-md border border-slate-200 text-center text-sm font-semibold tabular-nums" />
+                          <button type="button" aria-label={`Increase ${line.product.name} quantity`} onClick={() => updateQuantity(line.product.product_id, line.quantity + 1)} className="h-10 w-9 shrink-0 touch-manipulation rounded-md border border-slate-200 text-lg font-bold">+</button>
                         </div>
                       </td>
-                      <td className="px-3 py-3 text-right font-semibold tabular-nums text-slate-900">{peso(line.quantity * Number(line.product.selling_price))}</td>
+                      <td className="px-2 py-2 text-right text-xs tabular-nums text-slate-700">
+                        <button type="button" onClick={() => requestPriceOverride(line)} aria-label={`Edit unit price for ${line.product.name}`} className="whitespace-nowrap rounded-md px-1 py-1 text-right hover:bg-blue-50 hover:text-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+                          {peso(line.unitPrice)} <span className="block text-[9px] font-semibold uppercase text-blue-600">Edit</span>
+                        </button>
+                      </td>
+                      <td className="whitespace-nowrap px-2 py-2 text-right text-xs font-semibold tabular-nums text-slate-900">{peso(line.quantity * line.unitPrice)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -494,8 +621,7 @@ export default function PosPage() {
             </div>
             <div className="sticky bottom-0 ml-auto mt-auto w-full max-w-sm space-y-1 border-t border-slate-200 bg-white pt-3 text-sm">
               <div className="flex justify-between text-slate-500"><span>Subtotal</span><span>{peso(totals.subtotal)}</span></div>
-              {totals.bulkDiscountAmount > 0 ? <div className="flex justify-between text-slate-500"><span>Bulk Discount</span><span>-{peso(totals.bulkDiscountAmount)}</span></div> : null}
-              {totals.seniorDiscountAmount > 0 ? <div className="flex justify-between text-slate-500"><span>Senior Citizen Discount</span><span>-{peso(totals.seniorDiscountAmount)}</span></div> : null}
+              {totals.appliedDiscounts.map((discount) => <div key={discount.discount_id} className="flex justify-between text-slate-500"><span>{discount.name}</span><span>-{peso(discount.amount)}</span></div>)}
               {totals.cylinderFee > 0 ? <div className="flex justify-between text-slate-500"><span>Cylinder Deposit Fee</span><span>{peso(totals.cylinderFee)}</span></div> : null}
               <div className="flex justify-between text-slate-500"><span>VAT ({vatRate}%)</span><span>{peso(totals.vatAmount)}</span></div>
               <div className="flex justify-between pt-1 text-lg font-bold text-slate-900"><span>Total Due</span><span>{peso(totals.total)}</span></div>
@@ -508,8 +634,9 @@ export default function PosPage() {
             <div className="mb-4 grid grid-cols-6 gap-2">
               {QUICK_AMOUNTS.map((preset, index) => (
                 <button key={preset} type="button"
+                  disabled={shiftOpen !== true || Boolean(dailyLock)}
                   onClick={() => setCashInput((current) => ((Number(current) || 0) + preset).toFixed(2))}
-                  className={`${index < 3 ? "col-span-2" : "col-span-3"} min-h-14 min-w-0 touch-manipulation rounded-xl border border-blue-200 bg-blue-50 px-3 py-3 text-base font-bold text-blue-700 hover:bg-blue-100`}>
+                  className={`${index < 3 ? "col-span-2" : "col-span-3"} min-h-14 min-w-0 touch-manipulation rounded-xl border border-blue-200 bg-blue-50 px-3 py-3 text-base font-bold text-blue-700 hover:bg-blue-100 disabled:opacity-50`}>
                   ₱{preset.toLocaleString("en-PH")}
                 </button>
               ))}
@@ -517,13 +644,14 @@ export default function PosPage() {
           ) : null}
 
           <div className="mb-3 grid grid-cols-2 gap-2">
-            <button type="button" disabled={!cartLines.some((line) => line.product.category === "cylinder")} onClick={openCylinderReturns} className="min-h-11 rounded-lg border border-[#e2e8f0] bg-white font-bold text-slate-700 disabled:opacity-50">Cylinder Return</button>
-            <button type="button" disabled={cartLines.length === 0} onClick={() => { setSelectedVoidIds([]); setVoidPickerOpen(true); }} className="min-h-11 rounded-lg border border-red-200 bg-white font-bold text-red-700 disabled:opacity-50">Void</button>
+            <button type="button" disabled={shiftOpen !== true || Boolean(dailyLock) || !cartLines.some((line) => line.product.category === "cylinder")} onClick={openCylinderReturns} className="min-h-11 rounded-lg border border-[#e2e8f0] bg-white font-bold text-slate-700 disabled:opacity-50">Cylinder Return</button>
+            <button type="button" disabled={shiftOpen !== true || Boolean(dailyLock) || cartLines.length === 0} onClick={() => { setSelectedVoidIds([]); setVoidPickerOpen(true); }} className="min-h-11 rounded-lg border border-red-200 bg-white font-bold text-red-700 disabled:opacity-50">Void</button>
           </div>
 
           <div className="mb-4 flex gap-2">
             <button
               type="button"
+              disabled={shiftOpen !== true || Boolean(dailyLock)}
               onClick={() => setPaymentMethod("cash")}
               className={`min-h-12 flex-1 rounded-lg border px-4 py-3 text-base font-bold ${
                 paymentMethod === "cash"
@@ -535,6 +663,7 @@ export default function PosPage() {
             </button>
             <button
               type="button"
+              disabled={shiftOpen !== true || Boolean(dailyLock)}
               onClick={() => setPaymentMethod("gcash")}
               className={`min-h-12 flex-1 rounded-lg border px-4 py-3 text-base font-bold ${
                 paymentMethod === "gcash"
@@ -556,6 +685,7 @@ export default function PosPage() {
                   inputMode="numeric"
                   placeholder="09XX XXX XXXX"
                   value={gcashMobile}
+                  disabled={shiftOpen !== true || Boolean(dailyLock)}
                   onChange={(e) => setGcashMobile(e.target.value)}
                   aria-invalid={mobileInvalid}
                   className={`h-12 w-full rounded-lg border bg-white px-4 text-base tabular-nums text-slate-900 ${
@@ -576,6 +706,7 @@ export default function PosPage() {
                   inputMode="numeric"
                   placeholder="From the customer confirmation"
                   value={gcashRef}
+                  disabled={shiftOpen !== true || Boolean(dailyLock)}
                   onChange={(e) => setGcashRef(e.target.value)}
                   className="h-12 w-full rounded-lg border border-[#e2e8f0] bg-white px-4 text-base tabular-nums text-slate-900"
                 />
@@ -583,10 +714,28 @@ export default function PosPage() {
             </div>
           ) : null}
 
-          <label className="mb-3 flex cursor-pointer items-center gap-3 text-sm text-slate-700">
-            <input type="checkbox" className="h-5 w-5 accent-blue-600" checked={seniorDiscount} onChange={(e) => setSeniorDiscount(e.target.checked)} />
-            <span>Senior Discount (20%)</span>
+          <label className="mb-4 block text-xs font-semibold uppercase tracking-wide text-slate-500">Discount
+            <select value={discountChoice} onChange={(event) => {
+              const id = Number(event.target.value);
+              if (id && !selectedDiscountIds.includes(id) && availableDiscounts.some((discount) => discount.discount_id === id)) {
+                setSelectedDiscountIds((current) => [...current, id]);
+              }
+              setDiscountChoice("");
+            }} disabled={shiftOpen !== true || Boolean(dailyLock) || !hasLpgItems || availableDiscounts.length === 0} className="mt-1 h-11 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm font-normal normal-case tracking-normal text-slate-900 disabled:bg-slate-50">
+              <option value="">{availableDiscounts.length ? "Select a discount" : "No more discounts available"}</option>
+              {availableDiscounts.map((discount) => <option key={discount.discount_id} value={discount.discount_id}>{discount.name} ({discount.type === "PERCENTAGE" ? `${discount.value}%` : peso(Number(discount.value))})</option>)}
+            </select>
           </label>
+          {!hasLpgItems ? <p className="-mt-3 mb-4 text-xs font-normal normal-case tracking-normal text-slate-500">Discounts apply to LPG items only</p> : null}
+          {selectedDiscounts.length ? <div className="mb-4 space-y-2" aria-label="Applied discounts">
+            {selectedDiscounts.map((discount) => {
+              const applied = totals.appliedDiscounts.find((line) => line.discount_id === discount.discount_id);
+              return <div key={discount.discount_id} className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm">
+                <span>{discount.name}{discount.threshold_units && !applied?.threshold_met ? ` (requires ${discount.threshold_units} units)` : ""}</span>
+                <span className="flex items-center gap-3"><span className="tabular-nums">-{peso(applied?.amount ?? 0)}</span><button type="button" onClick={() => setSelectedDiscountIds((current) => current.filter((id) => id !== discount.discount_id))} className="font-semibold text-blue-700 hover:underline">Remove</button></span>
+              </div>;
+            })}
+          </div> : null}
 
           {paymentMethod === "cash" ? (
             <div className="mb-4">
@@ -601,6 +750,7 @@ export default function PosPage() {
                   inputMode="decimal"
                   placeholder="0.00"
                   value={cashInput}
+                  disabled={shiftOpen !== true || Boolean(dailyLock)}
                   onChange={(e) => setCashInput(e.target.value)}
                   onBlur={(e) =>
                     setCashInput(
@@ -630,8 +780,8 @@ export default function PosPage() {
             type="button"
             disabled={
               itemCount === 0 ||
+              shiftOpen !== true || Boolean(dailyLock) ||
               submitting ||
-              shiftOpen === false ||
               paymentIncomplete
             }
             onClick={() => setConfirmOpen(true)}
@@ -653,6 +803,49 @@ export default function PosPage() {
       </div>
 
 
+      {overrideRequest ? (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/50 p-4" onMouseDown={(event) => { if (event.target === event.currentTarget && !overrideBusy) setOverrideRequest(null); }}>
+          <section role="dialog" aria-modal="true" aria-labelledby="pos-override-title" className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl sm:p-6">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-widest text-blue-600">Administrator Authorization</p>
+                <h2 id="pos-override-title" className="mt-1 text-xl font-bold text-slate-900">
+                  {overrideRequest.type === "quantity" ? "Override available stock" : "Change unit price"}
+                </h2>
+                <p className="mt-1 text-sm text-slate-600">{overrideRequest.product.name}</p>
+              </div>
+              <button type="button" aria-label="Cancel override" disabled={overrideBusy} onClick={() => setOverrideRequest(null)} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-2xl text-slate-500 hover:bg-slate-100 disabled:opacity-50">×</button>
+            </div>
+            {overrideRequest.type === "quantity" ? (
+              <>
+                <p className="mt-4 text-sm text-slate-600">Available old stock: <strong>{overrideRequest.product.old_stock_qty}</strong>. Enter the quantity to authorize; stock may become negative.</p>
+                <label className="mt-4 block text-sm font-semibold text-slate-700">
+                  Ordered quantity
+                  <input type="number" min={1} step={1} inputMode="numeric" autoFocus value={overrideRequest.quantity} onChange={(event) => setOverrideRequest((current) => current ? { ...current, quantity: event.target.value } : current)} className="mt-1 h-12 w-full rounded-lg border border-slate-300 px-3 text-center text-lg tabular-nums" />
+                </label>
+              </>
+            ) : (
+              <>
+                <p className="mt-4 text-sm text-slate-600">Catalog unit price: {peso(overrideRequest.product.selling_price)}. Enter the price to apply to this order item.</p>
+                <label className="mt-4 block text-sm font-semibold text-slate-700">
+                  Unit price
+                  <input type="number" min="0.01" step="0.01" inputMode="decimal" autoFocus value={overrideRequest.unitPrice} onChange={(event) => setOverrideRequest((current) => current ? { ...current, unitPrice: event.target.value } : current)} className="mt-1 h-12 w-full rounded-lg border border-slate-300 px-3 text-right text-lg tabular-nums" />
+                </label>
+              </>
+            )}
+            <label className="mt-4 block text-sm font-semibold text-slate-700">
+              6-digit Administrator PIN
+              <input type="password" inputMode="numeric" pattern="[0-9]*" maxLength={6} autoComplete="one-time-code" value={overridePin} onChange={(event) => { setOverridePin(event.target.value.replace(/\D/g, "").slice(0, 6)); setOverrideError(""); }} onKeyDown={(event) => { if (event.key === "Enter" && overridePin.length === 6 && !overrideBusy) void confirmPosOverride(); }} className="mt-1 h-12 w-full rounded-lg border border-slate-300 px-3 text-center text-xl tracking-[0.5em]" />
+            </label>
+            {overrideError ? <p role="alert" className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{overrideError}</p> : null}
+            <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row">
+              <button type="button" disabled={overrideBusy} onClick={() => setOverrideRequest(null)} className="min-h-11 flex-1 rounded-lg border border-slate-300 px-4 font-semibold text-slate-700">Cancel</button>
+              <button type="button" disabled={overrideBusy || overridePin.length !== 6} onClick={() => void confirmPosOverride()} className="min-h-11 flex-1 rounded-lg bg-blue-600 px-4 font-bold text-white disabled:opacity-50">{overrideBusy ? "Verifying…" : "Authorize override"}</button>
+            </div>
+          </section>
+        </div>
+      ) : null}
+
       {variantSelection ? (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 p-4 transition-opacity duration-150" onMouseDown={(event) => { if (event.target === event.currentTarget) closeVariantPicker(); }}>
           <section role="dialog" aria-modal="true" aria-label={variantSelection.family === "accessory" ? "Select accessory" : "Select LPG size"} className="w-full max-w-2xl rounded-2xl border border-[#e2e8f0] bg-white p-5 shadow-2xl sm:p-6">
@@ -665,20 +858,21 @@ export default function PosPage() {
             </div>
             <div className="grid max-h-[65vh] grid-cols-2 gap-3 overflow-y-auto sm:grid-cols-3">
               {variantSelection.variants.map((product) => {
-                const available = Math.max(0, Number(product.old_stock_qty) || 0);
-                const inStock = available > 0;
+                const available = Number(product.old_stock_qty) || 0;
+                const stockStatus = productStockStatus(available, product.min_stock);
                 return (
                   <button
                     key={product.product_id}
                     type="button"
-                    disabled={!inStock}
+                    disabled={shiftOpen !== true || Boolean(dailyLock)}
+                    aria-label={`${product.name}, ${productStockStatusLabel(stockStatus)}, ${available} old stock`}
                     onClick={() => selectVariant(product)}
-                    className={`flex min-h-36 flex-col items-start justify-between rounded-xl border p-4 text-left transition ${inStock ? "border-slate-200 bg-white hover:border-blue-600 hover:bg-blue-50 active:scale-[0.98]" : "cursor-not-allowed border-slate-200 bg-slate-50 opacity-60"}`}
+                    className={`flex min-h-36 flex-col items-start justify-between rounded-xl border p-4 text-left transition ${stockStatus === "negative" ? "border-violet-200 bg-violet-50 hover:border-violet-400" : stockStatus === "out" ? "border-red-200 bg-slate-50 hover:border-red-300" : stockStatus === "low" ? "border-amber-200 bg-amber-50/40 hover:border-amber-400" : "border-slate-200 bg-white hover:border-blue-600 hover:bg-blue-50"} disabled:cursor-not-allowed disabled:opacity-60`}
                   >
                     <span className="text-lg font-bold text-slate-900">{getVariantOptionLabel(product, variantSelection.family)}</span>
                     <span className="text-base font-semibold text-slate-700">{peso(product.selling_price)}</span>
-                    <span className={`mt-2 rounded-full px-2.5 py-1 text-xs font-semibold ${inStock ? "bg-emerald-50 text-emerald-700" : "bg-slate-200 text-slate-600"}`}>
-                      {inStock ? `${available} in stock` : "Out of stock"}
+                    <span className={`mt-2 rounded-full px-2.5 py-1 text-xs font-semibold ${stockStatus === "negative" ? "bg-violet-100 text-violet-800" : stockStatus === "out" ? "bg-red-100 text-red-700" : stockStatus === "low" ? "bg-amber-100 text-amber-800" : "bg-emerald-50 text-emerald-700"}`}>
+                      {productStockStatusLabel(stockStatus)} · {available}
                     </span>
                   </button>
                 );
@@ -707,7 +901,7 @@ export default function PosPage() {
                     <input type="checkbox" checked={selectedVoidIds.includes(line.product.product_id)} onChange={(event) => setSelectedVoidIds((current) => event.target.checked ? [...current, line.product.product_id] : current.filter((id) => id !== line.product.product_id))} className="h-5 w-5 shrink-0 accent-red-600" />
                     <span className="truncate font-semibold text-slate-800">{line.product.name}</span>
                   </span>
-                  <span className="shrink-0 text-sm tabular-nums text-slate-500">Qty {line.quantity} · {peso(line.quantity * Number(line.product.selling_price))}</span>
+                  <span className="shrink-0 text-sm tabular-nums text-slate-500">Qty {line.quantity} · {peso(line.quantity * line.unitPrice)}</span>
                 </label>
               ))}
             </div>
@@ -825,15 +1019,7 @@ export default function PosPage() {
               <span>Subtotal</span>
               <span className="tabular-nums">{peso(totals.subtotal)}</span>
             </div>
-            {totals.bulkDiscountAmount > 0 ? (
-              <div className="flex justify-between">
-                <span>Bulk Discount</span>
-                <span className="tabular-nums">-{peso(totals.bulkDiscountAmount)}</span>
-              </div>
-            ) : null}
-            {totals.seniorDiscountAmount > 0 ? (
-              <div className="flex justify-between"><span>Senior Citizen Discount</span><span className="tabular-nums">-{peso(totals.seniorDiscountAmount)}</span></div>
-            ) : null}
+            {totals.appliedDiscounts.map((discount) => <div key={discount.discount_id} className="flex justify-between"><span>{discount.name}</span><span className="tabular-nums">-{peso(discount.amount)}</span></div>)}
             {totals.cylinderFee > 0 ? (
               <div className="flex justify-between">
                 <span>Cylinder Deposit Fee</span>
@@ -913,7 +1099,7 @@ export default function PosPage() {
               <ReceiptRow label="OR No." value={receipt.transaction.reference_no || "—"} bold />
               <ReceiptRow
                 label="Date"
-                value={new Date(receipt.transaction.transaction_date).toLocaleDateString()}
+                value={formatDateMDY(receipt.transaction.transaction_date)}
               />
               <ReceiptRow
                 label="Time"
@@ -938,17 +1124,19 @@ export default function PosPage() {
 
               {/* item column headers */}
               <div className="flex justify-between text-[10px] uppercase tracking-wider">
-                <span>Qty / Item</span>
+                <span>Item</span>
                 <span>Amount</span>
               </div>
 
               <Rule thin />
 
               {receipt.lines?.map((line: any) => (
-                <div key={line.sku} className="mb-1 grid grid-cols-[minmax(0,1fr)_auto_auto] items-baseline gap-x-1 whitespace-nowrap">
-                  <span className="min-w-0 truncate">{line.name}</span>
-                  <span className="text-[10px] text-neutral-600">{line.quantity} x {amount(line.unitPrice)}</span>
-                  <span className="tabular-nums">{amount(line.quantity * Number(line.unitPrice))}</span>
+                <div key={line.sku} className="mb-1">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="min-w-0 truncate">{line.name}</span>
+                    <span className="shrink-0 tabular-nums">{amount(line.quantity * Number(line.unitPrice))}</span>
+                  </div>
+                  <div className="text-[10px] text-neutral-600">{line.quantity} × {peso(line.unitPrice)}</div>
                 </div>
               ))}
 
@@ -956,8 +1144,7 @@ export default function PosPage() {
 
               {receipt.totals.returnedCylinderQty > 0 ? <ReceiptRow label="Empty Cylinders Returned" value={String(receipt.totals.returnedCylinderQty)} /> : null}
               <ReceiptRow label="Subtotal" value={amount(receipt.totals.subtotal)} />
-              {receipt.totals.bulkDiscountAmount > 0 ? <ReceiptRow label="Bulk Discount" value={`-${amount(receipt.totals.bulkDiscountAmount)}`} /> : null}
-              {receipt.totals.seniorDiscountAmount > 0 ? <ReceiptRow label="Senior Citizen Discount" value={`-${amount(receipt.totals.seniorDiscountAmount)}`} /> : null}
+              {receipt.totals.appliedDiscounts?.map((discount: { discount_id: number; name: string; amount: number }) => <ReceiptRow key={discount.discount_id} label={discount.name} value={`-${amount(discount.amount)}`} />)}
               {receipt.totals.cylinderFee > 0 ? <ReceiptRow label="Cylinder Deposit Fee" value={amount(receipt.totals.cylinderFee)} /> : null}
               <ReceiptRow label={`VAT Breakdown (${receipt.vatRate ?? vatRate}%)`} value={amount(receipt.totals.vatAmount)} />
 

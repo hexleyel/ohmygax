@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useSession } from "@/context/SessionContext";
+import { formatDateMDY, formatDateTimeMDY } from "@/lib/format";
 import {
   PURCHASE_ORDER_STATUS_FILTERS,
   PurchaseOrderStatusBadge,
@@ -20,6 +21,8 @@ import {
 import { listWarehouseLocations } from "@/utils/api-services/warehouseLocationService";
 import { realBinLocation } from "@/lib/binLocations";
 import AdminOnly from "@/components/AdminOnly";
+import { useShiftXReportStatus } from "@/hooks/useShiftXReportStatus";
+import { X_REPORT_MUTATION_LOCK_MESSAGE } from "@/lib/xReportLock";
 
 type POLine = {
   id: number;
@@ -49,12 +52,11 @@ type PO = {
 
 type ReceiptDraft = {
   actualQty: string;
-  status: LineStatus;
+  unitCost: string;
   location: string;
 };
 
 const PAGE_SIZE = 5;
-const RECEIVING_STATUS_OPTIONS: Exclude<LineStatus, "pending">[] = ["complete", "back-order"];
 /** Display labels for the shared status list, so the two can't drift apart. */
 const STATUS_LABELS: Record<LineStatus, string> = {
   pending: "Pending",
@@ -62,8 +64,21 @@ const STATUS_LABELS: Record<LineStatus, string> = {
   complete: "Complete",
 };
 
+function deriveReceiptStatus(expectedQty: number, actualQty: number): Exclude<LineStatus, "pending"> {
+  return expectedQty > 0 && actualQty >= expectedQty ? "complete" : "back-order";
+}
+
+function calculateExpectedTotal(line: POLine, draft?: ReceiptDraft) {
+  const expectedQty = Math.max(0, line.quantity - line.received_qty);
+  const quantity = draft?.actualQty.trim() ? Number(draft.actualQty) : expectedQty;
+  const unitCost = Number(draft?.unitCost ?? line.unit_cost);
+  return Number.isFinite(quantity) && Number.isFinite(unitCost) ? quantity * unitCost : 0;
+}
+
 function ReceiveOrdersPageView() {
   const { user } = useSession();
+  const { loaded: shiftStatusLoaded, failed: shiftStatusFailed, xReportGenerated } = useShiftXReportStatus();
+  const mutationsLocked = !shiftStatusLoaded || shiftStatusFailed || xReportGenerated;
   const isAdmin = user?.role === "admin";
   const [orders, setOrders] = useState<PO[]>([]);
   const [loading, setLoading] = useState(true);
@@ -82,6 +97,12 @@ function ReceiveOrdersPageView() {
   const [saving, setSaving] = useState(false);
   const [confirmReceiptOpen, setConfirmReceiptOpen] = useState(false);
   const [dialogError, setDialogError] = useState("");
+
+  useEffect(() => {
+    if (!xReportGenerated) return;
+    setSelectedPO(null);
+    setConfirmReceiptOpen(false);
+  }, [xReportGenerated]);
 
   async function load() {
     setLoading(true);
@@ -140,12 +161,16 @@ function ReceiveOrdersPageView() {
   }, []);
 
   function openReceive(order: PO) {
+    if (mutationsLocked) {
+      setError(X_REPORT_MUTATION_LOCK_MESSAGE);
+      return;
+    }
     const lines = order.items.filter((line) => !isLineComplete(line));
     setViewing(null);
     setSelectedPO({ order, lines });
     setReceiptDrafts(Object.fromEntries(lines.map((line) => [line.id, {
       actualQty: String(Math.max(0, line.quantity - line.received_qty)),
-      status: "complete" as LineStatus,
+      unitCost: Number(line.unit_cost).toFixed(2),
       location: realBinLocation(line.product.location, line.warehouseLocation?.code) ?? "",
     }])));
     setReceiptErrors({});
@@ -154,6 +179,22 @@ function ReceiveOrdersPageView() {
 
   function updateReceiptDraft(lineId: number, patch: Partial<ReceiptDraft>) {
     setReceiptDrafts((current) => ({ ...current, [lineId]: { ...current[lineId], ...patch } }));
+    setReceiptErrors((current) => ({ ...current, [lineId]: "" }));
+  }
+
+  function updateReceiptQuantity(lineId: number, actualQty: string) {
+    setReceiptDrafts((current) => {
+      const draft = current[lineId];
+      return { ...current, [lineId]: { ...draft, actualQty } };
+    });
+    setReceiptErrors((current) => ({ ...current, [lineId]: "" }));
+  }
+
+  function updateReceiptUnitCost(lineId: number, unitCost: string) {
+    setReceiptDrafts((current) => {
+      const draft = current[lineId];
+      return { ...current, [lineId]: { ...draft, unitCost } };
+    });
     setReceiptErrors((current) => ({ ...current, [lineId]: "" }));
   }
 
@@ -204,14 +245,15 @@ function ReceiveOrdersPageView() {
       const draft = receiptDrafts[line.id];
       const actual = Number(draft?.actualQty);
       const remaining = Math.max(0, line.quantity - line.received_qty);
-      if (!draft?.actualQty.trim() || !Number.isInteger(actual) || actual < 0 || actual > remaining) {
-        errors[line.id] = `Enter a whole number from 0 to ${remaining}.`;
+      if (!draft?.actualQty.trim() || !Number.isInteger(actual) || actual < 0) {
+        errors[line.id] = "Enter a whole number of zero or more.";
         continue;
       }
-      if (draft.status === "complete" && actual !== remaining) {
-        errors[line.id] = "Choose Back Order while any quantity remains outstanding.";
+      if (!Number.isFinite(Number(draft.unitCost)) || Number(draft.unitCost) < 0) {
+        errors[line.id] = "Enter a valid unit cost of zero or more.";
         continue;
       }
+      const status = deriveReceiptStatus(remaining, actual);
       const totalReceived = line.received_qty + actual;
       const missing = Math.max(0, line.quantity - totalReceived);
       const problem = validateReceipt({
@@ -220,8 +262,8 @@ function ReceiveOrdersPageView() {
         missingQty: missing,
         damagedQty: line.damaged_qty,
         excessQty: Math.max(0, totalReceived - line.quantity),
-        status: draft.status,
-        note: line.receive_note ?? "",
+        status,
+        note: line.receive_note?.trim() || (status === "back-order" ? `Short received: ${actual} of ${remaining} units received.` : ""),
       });
       if (problem) {
         errors[line.id] = problem;
@@ -249,6 +291,11 @@ function ReceiveOrdersPageView() {
   }
 
   async function saveReceive() {
+    if (mutationsLocked) {
+      setDialogError(X_REPORT_MUTATION_LOCK_MESSAGE);
+      setConfirmReceiptOpen(false);
+      return;
+    }
     if (!selectedPO) return;
     setDialogError("");
     const errors = getReceiptErrors();
@@ -263,10 +310,13 @@ function ReceiveOrdersPageView() {
     try {
       const items = selectedPO.lines.map((line) => ({
         item_id: line.id,
-        status: receiptDrafts[line.id].status,
+        status: deriveReceiptStatus(Math.max(0, line.quantity - line.received_qty), Number(receiptDrafts[line.id].actualQty)),
         received_qty: Number(receiptDrafts[line.id].actualQty),
+        unit_cost: Number(receiptDrafts[line.id].unitCost),
         location: receiptDrafts[line.id].location.trim().toUpperCase(),
-        note: line.receive_note ?? "",
+        note: line.receive_note?.trim() || (deriveReceiptStatus(Math.max(0, line.quantity - line.received_qty), Number(receiptDrafts[line.id].actualQty)) === "back-order"
+          ? `Short received: ${Number(receiptDrafts[line.id].actualQty)} of ${Math.max(0, line.quantity - line.received_qty)} units received.`
+          : ""),
       }));
       await receivePurchaseOrderLines(selectedPO.order.po_id, items);
       setWarehouseLocations((locations) => locations.filter((location) => !items.some((item) => item.location === location)));
@@ -315,6 +365,9 @@ function ReceiveOrdersPageView() {
         </p>
         <h1 className="text-3xl font-semibold uppercase">Receive Orders</h1>
       </div>
+      {!shiftStatusLoaded && !xReportGenerated ? <p className="mb-4 text-sm text-slate-500">Checking shift status…</p> : null}
+      {xReportGenerated ? <p role="status" className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">{X_REPORT_MUTATION_LOCK_MESSAGE} Purchase order receiving is unavailable.</p> : null}
+      {shiftStatusFailed ? <p role="alert" className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">Shift status could not be verified. Receiving is temporarily unavailable.</p> : null}
 
       {!selectedPO ? <>
       <PurchaseOrderStatusTabs
@@ -369,7 +422,7 @@ function ReceiveOrdersPageView() {
                     <td className="px-4 py-3">
                       <PurchaseOrderStatusBadge status={order.status} />
                     </td>
-                    <td className="px-4 py-3">{new Date(order.order_date).toLocaleDateString()}</td>
+                    <td className="px-4 py-3">{formatDateMDY(order.order_date)}</td>
                     <td className="px-4 py-3">
                       <div className="flex flex-wrap items-center gap-2">
                         <button
@@ -379,7 +432,7 @@ function ReceiveOrdersPageView() {
                         >
                           View
                         </button>
-                        {isAdmin && receivableLines.length ? (
+                        {isAdmin && receivableLines.length && !mutationsLocked ? (
                           <button
                             type="button"
                             onClick={() => openReceive(order)}
@@ -413,7 +466,7 @@ function ReceiveOrdersPageView() {
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e2e8f0] bg-[#f8fafc] px-5 py-4">
               <div>
                 <h2 className="font-mono text-lg font-bold">{viewing.reference_no || `PO #${viewing.po_id}`}</h2>
-                <p className="text-sm text-slate-500">{viewing.supplier.name} | {new Date(viewing.order_date).toLocaleString()}</p>
+                <p className="text-sm text-slate-500">{viewing.supplier.name} | {formatDateTimeMDY(viewing.order_date)}</p>
               </div>
               <div className="flex items-center gap-3">
                 <PurchaseOrderStatusBadge status={viewing.status} />
@@ -428,7 +481,8 @@ function ReceiveOrdersPageView() {
                     <th className="px-4 py-3">Bin Location</th>
                     <th className="px-4 py-3 text-right">Ordered</th>
                     <th className="px-4 py-3 text-right">Received</th>
-                    <th className="px-4 py-3 text-right">Amount</th>
+                    <th className="px-4 py-3 text-right">Unit Cost (₱)</th>
+                    <th className="px-4 py-3 text-right">Expected Total (₱)</th>
                     <th className="px-4 py-3">Item Status</th>
                   </tr>
                 </thead>
@@ -442,6 +496,7 @@ function ReceiveOrdersPageView() {
                       <td className="px-4 py-3">{realBinLocation(line.product.location, line.warehouseLocation?.code) || "UNASSIGNED"}</td>
                       <td className="px-4 py-3 text-right tabular-nums">{line.quantity}</td>
                       <td className="px-4 py-3 text-right tabular-nums">{line.received_qty}</td>
+                      <td className="px-4 py-3 text-right tabular-nums">{peso(Number(line.unit_cost))}</td>
                       <td className="px-4 py-3 text-right tabular-nums">{peso(line.quantity * Number(line.unit_cost))}</td>
                       <td className="px-4 py-3">
                         <PurchaseOrderStatusBadge status={line.receive_status} />
@@ -472,36 +527,42 @@ function ReceiveOrdersPageView() {
           </div>
         </div>
       ) : null}
-      {selectedPO ? (
+      {selectedPO && !mutationsLocked ? (
         <section className="mt-6 w-full rounded-2xl border border-slate-200 bg-white p-4 shadow-sm md:p-6">
           <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
             <div>
               <p className="text-xs font-semibold uppercase tracking-widest text-slate-500">Receive Purchase Order</p>
               <h2 className="font-mono text-lg font-bold">{selectedPO.order.reference_no || `PO #${selectedPO.order.po_id}`}</h2>
-              <p className="text-sm text-slate-600">{selectedPO.order.supplier.name} · {new Date(selectedPO.order.order_date).toLocaleString()}</p>
+              <p className="text-sm text-slate-600">{selectedPO.order.supplier.name} · {formatDateTimeMDY(selectedPO.order.order_date)}</p>
             </div>
             <PurchaseOrderStatusBadge status={selectedPO.order.status} />
           </div>
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[850px] table-fixed text-left text-sm">
-              <colgroup><col className="w-[14%]" /><col className="w-[22%]" /><col className="w-[12%]" /><col className="w-[14%]" /><col className="w-[16%]" /><col className="w-[22%]" /></colgroup>
-              <thead className="text-xs font-semibold uppercase tracking-wide text-slate-500"><tr className="border-b border-slate-300"><th className="pb-2 pr-2">PO #</th><th className="pb-2 pr-2">Item</th><th className="pb-2 pr-2 text-right">Expected Qty</th><th className="px-2 pb-2 text-right">Actual Qty</th><th className="px-2 pb-2">Status</th><th className="pb-2 pl-2">Storage Location</th></tr></thead>
+          <div className="w-full">
+            <table className="w-full table-fixed text-left text-sm">
+              <colgroup><col className="w-[4%]" /><col className="w-[17%]" /><col className="w-[8%]" /><col className="w-[9%]" /><col className="w-[12%]" /><col className="w-[14%]" /><col className="w-[10%]" /><col className="w-[26%]" /></colgroup>
+              <thead className="text-xs font-semibold uppercase tracking-wide text-slate-500"><tr className="border-b border-slate-300"><th className="pb-2 pr-2">#</th><th className="pb-2 pr-2">Item</th><th className="pb-2 pr-2 text-right">Expected Qty</th><th className="px-2 pb-2 text-right">Actual Qty</th><th className="px-2 pb-2 text-right">Unit Cost (₱)</th><th className="px-2 pb-2 text-right">Expected Total (₱)</th><th className="px-2 pb-2">Status</th><th className="pb-2 pl-2">Storage Location</th></tr></thead>
               <tbody>
-                {selectedPO.lines.map((line) => {
+                {selectedPO.lines.map((line, index) => {
                   const draft = receiptDrafts[line.id];
                   const remaining = Math.max(0, line.quantity - line.received_qty);
+                  const expectedTotal = calculateExpectedTotal(line, draft);
                   const assignedLocation = realBinLocation(line.product.location, line.warehouseLocation?.code) ?? "";
                   const locationLocked = assignedLocation.length > 0;
                   const noEmptyLocations = warehouseLocationsLoaded && !warehouseLocationsError && warehouseLocations.length === 0;
                   return <tr key={line.id} className="border-b border-slate-200 align-top">
-                    <td className="truncate py-3 pr-2 font-mono" title={selectedPO.order.reference_no || `PO #${selectedPO.order.po_id}`}>{selectedPO.order.reference_no || `PO #${selectedPO.order.po_id}`}</td>
+                    <td className="py-3 pr-2 tabular-nums">{index + 1}</td>
                     <td className="py-3 pr-2"><span className="block truncate" title={line.product.name}>{line.product.name}</span><span className="text-xs text-slate-500">{line.product.sku}</span></td>
                     <td className="whitespace-nowrap py-3 pr-2 text-right tabular-nums">{remaining}</td>
                     <td className="px-2 py-2">
-                      <input type="number" min={0} max={remaining} step={1} aria-label={`Actual quantity for ${line.product.name}`} aria-invalid={Boolean(receiptErrors[line.id])} className={`no-spinner w-full min-w-0 rounded-md border bg-white px-2 py-2 text-right tabular-nums ${receiptErrors[line.id] ? "border-red-500" : "border-slate-300"}`} value={draft?.actualQty ?? ""} onChange={(event) => updateReceiptDraft(line.id, { actualQty: event.target.value })} />
+                      <input type="number" min={0} step={1} aria-label={`Actual quantity for ${line.product.name}`} aria-invalid={Boolean(receiptErrors[line.id])} className={`no-spinner w-full min-w-0 rounded-md border bg-white px-2 py-2 text-right tabular-nums ${receiptErrors[line.id] ? "border-red-500" : "border-slate-300"}`} value={draft?.actualQty ?? ""} onChange={(event) => {
+                        const actualQty = event.target.value;
+                        updateReceiptQuantity(line.id, actualQty);
+                      }} />
                       {receiptErrors[line.id] ? <span role="alert" className="mt-1 block text-[10px] text-red-600">{receiptErrors[line.id]}</span> : null}
                     </td>
-                    <td className="px-2 py-2"><select aria-label={`Status for ${line.product.name}`} value={draft?.status ?? "complete"} onChange={(event) => updateReceiptDraft(line.id, { status: event.target.value as LineStatus })} className="w-full min-w-0 rounded-md border border-slate-300 bg-white px-1 py-2 text-xs text-slate-900">{RECEIVING_STATUS_OPTIONS.map((value) => <option key={value} value={value}>{STATUS_LABELS[value]}</option>)}</select></td>
+                    <td className="px-2 py-2"><input type="number" min={0} step="0.01" aria-label={`Unit cost for ${line.product.name}`} value={draft?.unitCost ?? ""} onChange={(event) => updateReceiptUnitCost(line.id, event.target.value)} className="no-spinner w-full min-w-0 rounded-md border border-slate-300 bg-white px-2 py-2 text-right tabular-nums" /></td>
+                    <td className="whitespace-nowrap px-2 py-2 text-right text-xs font-semibold tabular-nums text-slate-800">{peso(expectedTotal)}</td>
+                    <td className="px-2 py-2"><span role="status" aria-label={`Receipt status for ${line.product.name}: ${STATUS_LABELS[deriveReceiptStatus(remaining, Number(draft?.actualQty ?? 0))]}`} className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${deriveReceiptStatus(remaining, Number(draft?.actualQty ?? 0)) === "complete" ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800"}`}>{STATUS_LABELS[deriveReceiptStatus(remaining, Number(draft?.actualQty ?? 0))]}</span></td>
                     <td className="py-2 pl-2">
                       <select
                         aria-label={`Storage location for ${line.product.name}`}
@@ -530,7 +591,7 @@ function ReceiveOrdersPageView() {
           </div>
         </section>
       ) : null}
-      {selectedPO && confirmReceiptOpen ? (
+      {selectedPO && confirmReceiptOpen && !mutationsLocked ? (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/50 p-4" role="presentation">
           <section
             role="dialog"
@@ -545,6 +606,12 @@ function ReceiveOrdersPageView() {
             <p id="confirm-receipt-message" className="mt-2 text-sm leading-6 text-slate-600">
               Confirm the quantities and storage locations for all {selectedPO.lines.length} receivable line items. Stock and receipt records will update together.
             </p>
+            <div className="mt-3 max-h-48 space-y-2 overflow-y-auto rounded-lg bg-slate-50 p-3 text-sm">
+              {selectedPO.lines.map((line) => {
+                const draft = receiptDrafts[line.id];
+                return <div key={line.id} className="flex justify-between gap-3"><span className="min-w-0 truncate">{line.product.name}: {draft?.actualQty || 0} × {peso(Number(draft?.unitCost || 0))}</span><span className="shrink-0 font-medium tabular-nums">{peso(calculateExpectedTotal(line, draft))}</span></div>;
+              })}
+            </div>
             <div className="mt-6 flex justify-end gap-2">
               <button
                 type="button"

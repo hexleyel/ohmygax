@@ -1,5 +1,6 @@
 type CategoryPayload = {
   name?: string;
+  prefixCode?: string;
   status?: string;
 };
 

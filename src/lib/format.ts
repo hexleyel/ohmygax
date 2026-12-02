@@ -24,3 +24,25 @@ export function amount(value: number | string | null | undefined) {
     maximumFractionDigits: 2,
   });
 }
+
+/** Formats a calendar date consistently as MM/DD/YYYY. */
+export function formatDateMDY(value: Date | string | number | null | undefined) {
+  if (value == null || value === "") return "—";
+  const date = typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)
+    ? (() => { const [year, month, day] = value.split("-").map(Number); return new Date(year, month - 1, day); })()
+    : new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return new Intl.DateTimeFormat("en-US", { month: "2-digit", day: "2-digit", year: "numeric" }).format(date);
+}
+
+/** Formats a local date and time, keeping the date portion in MM/DD/YYYY form. */
+export function formatDateTimeMDY(value: Date | string | number | null | undefined) {
+  if (value == null || value === "") return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  const datePart = formatDateMDY(date);
+  const timePart = new Intl.DateTimeFormat("en-US", {
+    hour: "numeric", minute: "2-digit", second: "2-digit", hour12: true,
+  }).format(date);
+  return `${datePart} ${timePart}`;
+}

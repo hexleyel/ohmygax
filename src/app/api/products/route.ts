@@ -54,7 +54,7 @@ export async function GET(req: NextRequest) {
     // only reflects insertion order. A cancelled order was never bought at
     // that price, so it is excluded rather than quoted back as the latest.
     const [poItems, cylinderCodes] = await Promise.all([db.purchaseOrderItem.findMany({
-      where: { purchaseOrder: { status: { not: "cancelled" } } },
+      where: { purchaseOrder: { status: { in: ["pending", "back-order", "received"] } } },
       orderBy: [{ purchaseOrder: { order_date: "desc" } }, { id: "desc" }],
       select: { product_id: true, unit_cost: true },
     }), cylinderCategoryCodes()]);
@@ -113,12 +113,16 @@ export async function POST(req: NextRequest) {
     }
     const cylinderCodes = await cylinderCategoryCodes();
     const isCylinder = isCylinderProduct({ category: String(body.category ?? "") }, cylinderCodes);
+    const selectedCategory = await db.category.findUnique({ where: { code: String(body.category ?? "") } });
 
     if (!String(body.name ?? "").trim()) {
       return NextResponse.json({ error: "Product name is required." }, { status: 400 });
     }
     if (!String(body.category ?? "").trim()) {
       return NextResponse.json({ error: "Category is required." }, { status: 400 });
+    }
+    if (!selectedCategory || selectedCategory.status !== "active") {
+      return NextResponse.json({ error: "Select a valid active category." }, { status: 400 });
     }
     if (!uom) {
       return NextResponse.json({ error: "Unit of measurement is required." }, { status: 400 });
@@ -150,7 +154,7 @@ export async function POST(req: NextRequest) {
       return tx.product.update({
         where: { product_id: created.product_id },
         data: {
-          sku: buildProductCode(body.category, created.product_id, isCylinder),
+          sku: buildProductCode(body.category, created.product_id, isCylinder, selectedCategory.prefixCode),
           location: null,
         },
       });

@@ -1,6 +1,10 @@
 export type CheckoutItem = {
   product_id: number;
   quantity: number;
+  unit_price?: number;
+  quantity_override_token?: string;
+  unit_price_override_token?: string;
+  returned_cylinder_qty?: number;
   without_cylinder_qty?: number;
 };
 
@@ -11,15 +15,25 @@ export async function checkout(payload: {
   /** Captured at the till for GCash sales so the payment can be reconciled. */
   gcash_mobile?: string;
   gcash_reference?: string;
-  senior_discount?: boolean;
+  discount_ids?: number[];
 }) {
   const res = await fetch("/api/pos/checkout", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Checkout failed");
+  const text = await res.text();
+  let data: any = {};
+  let invalidJson = false;
+  try {
+    data = text.trim() ? JSON.parse(text) : {};
+  } catch {
+    invalidJson = true;
+  }
+  if (!res.ok) throw new Error(data.error || data.message || text || "Checkout failed");
+  if (!text.trim()) throw new Error("Checkout returned an empty response. Please check whether the sale was recorded before retrying.");
+  if (invalidJson) throw new Error("Checkout returned an invalid response. Please check whether the sale was recorded before retrying.");
+  if (data.error) throw new Error(data.error);
   return data;
 }
 

@@ -9,7 +9,6 @@ export async function GET(req: NextRequest) {
     const logs = await db.inventoryLog.findMany({
       where: {
         change_type: "adjustment",
-        quantity: { lt: 0 },
         OR: [
           { reason: { startsWith: "New Stocks" } },
           { reason: { startsWith: "Old Stocks" } },
@@ -36,8 +35,6 @@ export async function GET(req: NextRequest) {
             ? log.reason.replace(/^(New|Old) Stocks:?\s*/, "") || "—"
             : log.reason || "—",
           created_at: log.created_at,
-          restored: log.ref_type === "restored",
-          can_restore: log.ref_type === null,
         })),
       ),
     );

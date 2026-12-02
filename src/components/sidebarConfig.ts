@@ -78,6 +78,11 @@ export const SIDEBAR_NAV: SidebarItem[] = [
         href: "/file-maintenance/units",
       },
       { type: "link", label: "Suppliers", href: "/file-maintenance/suppliers" },
+      { type: "link", label: "Discounts", href: "/file-maintenance/discounts" },
+      { type: "link", label: "Stock Adjustment Reasons", href: "/file-maintenance/stock-adjustment-reasons" },
+      { type: "link", label: "Rack Maintenance", href: "/file-maintenance/rack-maintenance" },
+      { type: "link", label: "User Management", href: "/file-maintenance/users" },
+      { type: "link", label: "Price Management", href: "/price-management" },
     ],
   },
   {
@@ -96,11 +101,6 @@ export const SIDEBAR_NAV: SidebarItem[] = [
         href: "/inventory/stock-adjustment",
       },
       { type: "link", label: "Stock Transfer", href: "/inventory/warehouse" },
-      {
-        type: "link",
-        label: "Price Management",
-        href: "/price-management",
-      },
     ],
   },
   { type: "link", label: "Reports", href: "/reports", adminOnly: true },

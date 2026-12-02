@@ -54,17 +54,17 @@ export default function Pagination({
   const last = Math.min(current * size, total);
 
   return (
-    <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-      <p className={largeControls ? "text-sm text-slate-500" : "text-xs text-slate-500"}>
+    <div className="mt-3 flex min-w-0 flex-wrap items-center justify-between gap-2 sm:gap-3">
+      <p className={`min-w-0 max-w-full break-words ${largeControls ? "text-sm text-slate-500" : "text-xs text-slate-500"}`}>
         {summaryText ? summaryText(first, last, total) : `Showing ${first}–${last} of ${total} ${label}`}
       </p>
 
-      {!(hideControlsWhenSinglePage && pages <= 1) ? <div className={`flex items-center gap-1 ${largeControls ? "gap-2" : ""}`}>
+      {!(hideControlsWhenSinglePage && pages <= 1) ? <div className={`flex min-w-0 max-w-full flex-wrap items-center gap-1 ${largeControls ? "gap-2" : ""}`}>
         <button
           type="button"
           disabled={current <= 1}
           onClick={() => onChange(current - 1)}
-          className={`rounded-lg border font-semibold text-slate-600 transition hover:border-blue-600 hover:text-blue-700 disabled:opacity-40 disabled:hover:border-[#e2e8f0] disabled:hover:text-slate-600 ${largeControls ? "min-h-12 px-4 text-sm" : "px-3 py-1 text-xs"}`}
+          className={`shrink-0 rounded-lg border font-semibold text-slate-600 transition hover:border-blue-600 hover:text-blue-700 disabled:opacity-40 disabled:hover:border-[#e2e8f0] disabled:hover:text-slate-600 ${largeControls ? "min-h-12 px-4 text-sm" : "px-3 py-1 text-xs"}`}
         >
           Previous
         </button>
@@ -72,7 +72,7 @@ export default function Pagination({
         {/* Page numbers, windowed so a long list doesn't spill across the row. */}
         {pageNumbers(current, pages).map((p, i) =>
           p === "gap" ? (
-            <span key={`gap-${i}`} className="px-1 text-xs text-slate-400">
+            <span key={`gap-${i}`} className="shrink-0 px-1 text-xs text-slate-400">
               …
             </span>
           ) : (
@@ -81,7 +81,7 @@ export default function Pagination({
               type="button"
               onClick={() => onChange(p)}
               aria-current={p === current ? "page" : undefined}
-              className={`rounded-lg border font-semibold tabular-nums transition ${largeControls ? "min-h-12 min-w-12 px-3 text-sm" : "min-w-8 px-2 py-1 text-xs"} ${
+              className={`shrink-0 rounded-lg border font-semibold tabular-nums transition ${largeControls ? "min-h-12 min-w-12 px-3 text-sm" : "min-w-8 px-2 py-1 text-xs"} ${
                 p === current
                   ? "border-blue-600 bg-blue-600 text-white"
                   : "border-[#e2e8f0] text-slate-600 hover:border-blue-600 hover:text-blue-700"
@@ -96,7 +96,7 @@ export default function Pagination({
           type="button"
           disabled={current >= pages}
           onClick={() => onChange(current + 1)}
-          className={`rounded-lg border font-semibold text-slate-600 transition hover:border-blue-600 hover:text-blue-700 disabled:opacity-40 disabled:hover:border-[#e2e8f0] disabled:hover:text-slate-600 ${largeControls ? "min-h-12 px-4 text-sm" : "px-3 py-1 text-xs"}`}
+          className={`shrink-0 rounded-lg border font-semibold text-slate-600 transition hover:border-blue-600 hover:text-blue-700 disabled:opacity-40 disabled:hover:border-[#e2e8f0] disabled:hover:text-slate-600 ${largeControls ? "min-h-12 px-4 text-sm" : "px-3 py-1 text-xs"}`}
         >
           Next
         </button>

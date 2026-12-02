@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import bcrypt from "bcrypt";
 import db from "@/lib/db";
-import { createPendingCookie, createSessionCookie, signJwt, signPendingTwoFactor } from "@/lib/auth";
-import { writeAuditLog } from "@/lib/audit";
+import { createLoginConfirmationCookie, createPendingCookie, signPendingLoginConfirmation, signPendingTwoFactor } from "@/lib/auth";
 
 export async function POST(req: NextRequest) {
   try {
@@ -48,22 +47,7 @@ export async function POST(req: NextRequest) {
       return response;
     }
 
-    const sessionUser = {
-      user_id: user.user_id,
-      username: user.username,
-      full_name: user.full_name,
-      role: user.role,
-      must_change_password: user.must_change_password,
-    };
-
-    const token = signJwt(sessionUser);
-
-    await writeAuditLog(db, {
-      user: sessionUser,
-      action: "LOGIN",
-      module: "Authentication",
-      details: `${user.username} logged in`,
-    });
+    const confirmationToken = signPendingLoginConfirmation({ user_id: user.user_id });
 
     const response = NextResponse.json({
       success: true,
@@ -71,8 +55,9 @@ export async function POST(req: NextRequest) {
       full_name: user.full_name,
       must_change_password: user.must_change_password,
       two_factor_enabled: user.two_factor_enabled,
+      login_confirmation_required: true,
     });
-    response.headers.set("Set-Cookie", createSessionCookie(token));
+    response.headers.set("Set-Cookie", createLoginConfirmationCookie(confirmationToken));
 
     return response;
   } catch (error) {

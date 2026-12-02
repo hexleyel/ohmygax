@@ -5,8 +5,11 @@ import { listProducts } from "@/utils/api-services/productService";
 import { adjustStock } from "@/utils/api-services/inventoryService";
 import AdminOnly from "@/components/AdminOnly";
 import ConfirmDialog from "@/components/ConfirmDialog";
+import { formatDateTimeMDY } from "@/lib/format";
 
 type StockTier = "new" | "old";
+type AdjustmentMode = "DEDUCT" | "ADD";
+type AdjustmentReason = { reason_id: number; code: string; name: string; direction: string; status: string };
 
 type Product = {
   product_id: number;
@@ -28,15 +31,15 @@ type AdjustmentHistoryEntry = {
   adjustment: number;
   reason: string;
   created_at: string;
-  restored: boolean;
-  can_restore: boolean;
 };
 
 function StockAdjustmentPageView() {
   const [products, setProducts] = useState<Product[]>([]);
   const [selected, setSelected] = useState<{ product: Product; tier: StockTier } | null>(null);
   const [adjustment, setAdjustment] = useState("");
+  const [mode, setMode] = useState<AdjustmentMode>("DEDUCT");
   const [reason, setReason] = useState("");
+  const [adjustmentReasons, setAdjustmentReasons] = useState<AdjustmentReason[]>([]);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -44,9 +47,7 @@ function StockAdjustmentPageView() {
   const [history, setHistory] = useState<AdjustmentHistoryEntry[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState("");
-  const [restoringId, setRestoringId] = useState<number | null>(null);
   const [deductionConfirmOpen, setDeductionConfirmOpen] = useState(false);
-  const [restorationPending, setRestorationPending] = useState<AdjustmentHistoryEntry | null>(null);
 
   async function load() {
     const data = await listProducts();
@@ -55,11 +56,15 @@ function StockAdjustmentPageView() {
 
   useEffect(() => {
     load();
+    fetch("/api/stock-adjustment-reasons?status=ACTIVE").then((response) => response.json()).then((rows) => {
+      if (Array.isArray(rows)) setAdjustmentReasons(rows.filter((row: AdjustmentReason) => row.status === "ACTIVE"));
+    }).catch(() => setAdjustmentReasons([]));
   }, []);
 
   function openAdjustment(product: Product) {
     setError("");
     setAdjustment("");
+    setMode("DEDUCT");
     setReason("");
     setSelected({ product, tier: "new" });
   }
@@ -80,29 +85,17 @@ function StockAdjustmentPageView() {
     }
   }
 
-  async function restoreAdjustment(entry: AdjustmentHistoryEntry) {
-    setRestoringId(entry.log_id);
-    setHistoryError("");
-    try {
-      const response = await fetch(`/api/inventory/adjustments/${entry.log_id}/restore`, { method: "POST" });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Failed to restore stock.");
-      await Promise.all([openHistory(), load()]);
-      setRestorationPending(null);
-    } catch (err) {
-      setHistoryError(err instanceof Error ? err.message : "Failed to restore stock.");
-      setRestorationPending(null);
-    } finally {
-      setRestoringId(null);
-    }
-  }
-
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!selected) return;
     setError("");
     if (!Number.isInteger(Number(adjustment)) || Number(adjustment) <= 0) {
-      setError("Enter a positive whole-number quantity to deduct.");
+      setError("Enter a positive whole-number quantity.");
+      return;
+    }
+    const available = selected.tier === "new" ? selected.product.new_stock_qty : selected.product.old_stock_qty;
+    if (mode === "DEDUCT" && Number(adjustment) > available) {
+      setError(`Deduction cannot exceed the selected tier's available quantity (${available}).`);
       return;
     }
     if (!reason.trim()) {
@@ -119,7 +112,7 @@ function StockAdjustmentPageView() {
     setMessage("");
     setSubmitting(true);
     try {
-      await adjustStock(selected.product.product_id, Number(adjustment), reason, selected.tier);
+      await adjustStock(selected.product.product_id, Number(adjustment), reason.trim(), selected.tier, mode);
       setMessage("Stock adjusted.");
       setSelected(null);
       await load();
@@ -226,8 +219,13 @@ function StockAdjustmentPageView() {
               <option value="new">Reserve Stock</option>
             </select>
 
+            <label className="mb-1 block text-sm text-slate-500" htmlFor="adjustment-mode">Adjustment mode</label>
+            <select id="adjustment-mode" value={mode} onChange={(event) => setMode(event.target.value as AdjustmentMode)} className="mb-4 w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm">
+              <option value="DEDUCT">Deduct (-)</option><option value="ADD">Add (+)</option>
+            </select>
+
             <label className="mb-1 block text-sm text-slate-500">
-              Quantity to Deduct
+              Quantity to {mode === "ADD" ? "Add" : "Deduct"}
             </label>
             <input
               type="number"
@@ -240,14 +238,11 @@ function StockAdjustmentPageView() {
             />
 
             <label className="mb-1 block text-sm text-slate-500">Reason (required)</label>
-            <textarea
-              required
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              className="mb-4 w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2"
-              rows={3}
-              placeholder="e.g. Damaged, spoiled, physical count correction"
-            />
+            <select value={adjustmentReasons.some((item) => item.name === reason) ? reason : ""} onChange={(event) => setReason(event.target.value)} className="mb-2 w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm">
+              <option value="">{adjustmentReasons.length ? "Choose a preset (optional)" : "No preset reasons available"}</option>
+              {adjustmentReasons.map((item) => <option key={item.reason_id} value={item.name}>{item.name}</option>)}
+            </select>
+            <textarea required value={reason} onChange={(event) => setReason(event.target.value)} className="mb-4 w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2" rows={2} placeholder="Choose a preset or enter a reason" />
 
             {error ? <p className="mb-3 text-sm text-red-600">{error}</p> : null}
 
@@ -305,12 +300,11 @@ function StockAdjustmentPageView() {
                         <th className="px-4 py-3 text-right">Adjustment</th>
                         <th className="px-4 py-3">Reason</th>
                         <th className="px-4 py-3">Date / Time</th>
-                        <th className="px-4 py-3">Action</th>
                       </tr>
                     </thead>
                     <tbody>
                       {history.length === 0 ? (
-                        <tr><td colSpan={6} className="px-4 py-8 text-center text-slate-500">No adjustments recorded.</td></tr>
+                        <tr><td colSpan={5} className="px-4 py-8 text-center text-slate-500">No adjustments recorded.</td></tr>
                       ) : history.map((entry) => (
                         <tr key={entry.log_id} className="border-t border-slate-200">
                           <td className="px-4 py-3">
@@ -319,24 +313,10 @@ function StockAdjustmentPageView() {
                           </td>
                           <td className="px-4 py-3">{entry.stock_tier}</td>
                           <td className="px-4 py-3 text-right font-semibold tabular-nums">
-                            -{Math.abs(entry.adjustment)} {entry.uom.toUpperCase()}
+                            {entry.adjustment > 0 ? "+" : ""}{entry.adjustment} {entry.uom.toUpperCase()}
                           </td>
                           <td className="px-4 py-3">{entry.reason}</td>
-                          <td className="whitespace-nowrap px-4 py-3">{new Date(entry.created_at).toLocaleString()}</td>
-                          <td className="px-4 py-3">
-                            {entry.restored ? (
-                              <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">Restored</span>
-                            ) : entry.can_restore ? (
-                              <button
-                                type="button"
-                                disabled={restoringId === entry.log_id}
-                                onClick={() => setRestorationPending(entry)}
-                                className="whitespace-nowrap rounded-lg border border-emerald-200 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-60"
-                              >
-                                {restoringId === entry.log_id ? "Restoring…" : "Return to Stock"}
-                              </button>
-                            ) : <span className="text-slate-400">—</span>}
-                          </td>
+                          <td className="whitespace-nowrap px-4 py-3">{formatDateTimeMDY(entry.created_at)}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -350,8 +330,8 @@ function StockAdjustmentPageView() {
 
       <ConfirmDialog
         open={deductionConfirmOpen && Boolean(selected)}
-        title="Confirm Stock Deduction"
-        message={selected ? `Are you sure you want to deduct ${Number(adjustment)} ${selected.product.uom.toUpperCase()} from ${selected.product.name} (${selected.tier === "new" ? "Reserve Stock" : "Current Stock"})?` : null}
+        title={`Confirm Stock ${mode === "ADD" ? "Addition" : "Deduction"}`}
+        message={selected ? `Are you sure you want to ${mode === "ADD" ? "add" : "deduct"} ${Number(adjustment)} ${selected.product.uom.toUpperCase()} ${mode === "ADD" ? "to" : "from"} ${selected.product.name} (${selected.tier === "new" ? "Reserve Stock" : "Current Stock"})?` : null}
         confirmLabel="Apply Adjustment"
         cancelLabel="Cancel"
         busy={submitting}
@@ -359,16 +339,6 @@ function StockAdjustmentPageView() {
         onCancel={() => setDeductionConfirmOpen(false)}
       />
 
-      <ConfirmDialog
-        open={Boolean(restorationPending)}
-        title="Return Stock to Inventory?"
-        message={restorationPending ? `Mark as Repaired / Replaced by Supplier and restore ${Math.abs(restorationPending.adjustment)} ${restorationPending.uom.toUpperCase()} of ${restorationPending.product_name} (${restorationPending.stock_tier}) to inventory?` : null}
-        confirmLabel="Return to Stock"
-        cancelLabel="Cancel"
-        busy={restoringId !== null}
-        onConfirm={() => restorationPending && restoreAdjustment(restorationPending)}
-        onCancel={() => setRestorationPending(null)}
-      />
     </div>
   );
 }

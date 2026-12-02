@@ -6,7 +6,9 @@ import { listProducts, updateProduct } from "@/utils/api-services/productService
 import { getSettings } from "@/utils/api-services/settingsService";
 import AdminOnly from "@/components/AdminOnly";
 import ConfirmDialog from "@/components/ConfirmDialog";
+import DatePicker from "@/components/DatePicker";
 import { calculateMarginPct, calculateSellingPrice } from "@/lib/calc";
+import { formatDateTimeMDY } from "@/lib/format";
 
 type Product = {
   product_id: number;
@@ -152,7 +154,7 @@ function PriceManagementPageView() {
     const selling = Number(draft.selling);
 
     if (!draft.base.trim() || !Number.isFinite(base) || base < 0 || !draft.margin.trim() || !Number.isFinite(margin)) {
-      setError(`${product.name}: enter a valid base price and margin before saving.`);
+      setError(`${product.name}: enter a valid unit cost and margin before saving.`);
       return;
     }
     if (!Number.isFinite(selling) || selling <= 0) {
@@ -175,7 +177,7 @@ function PriceManagementPageView() {
       !draft.margin.trim() || !Number.isFinite(margin_pct) ||
       !draft.selling.trim() || !Number.isFinite(selling_price) || selling_price <= 0
     ) {
-      setError(`${product.name}: enter valid base, margin, and selling prices before saving.`);
+      setError(`${product.name}: enter valid unit cost, margin, and selling prices before saving.`);
       setPriceToSave(null);
       return;
     }
@@ -207,7 +209,7 @@ function PriceManagementPageView() {
         </p>
         <h1 className="text-3xl font-semibold uppercase">{activeTab}</h1>
         <p className="mt-1 text-sm text-slate-500">
-          ADMIN-ONLY · ADJUST MARGINS &amp; BASE PRICES
+          ADMIN-ONLY · ADJUST MARGINS &amp; UNIT COSTS
         </p>
       </div>
 
@@ -253,7 +255,7 @@ function PriceManagementPageView() {
             <tr>
               <th className="px-4 py-3">Product Code</th>
               <th className="px-4 py-3">Name</th>
-              <th className="px-4 py-3">Base Price</th>
+              <th className="px-4 py-3">Unit Cost</th>
               <th className="px-4 py-3">Margin %</th>
               <th className="px-4 py-3">Selling Price</th>
               <th className="px-4 py-3">Actions</th>
@@ -284,7 +286,7 @@ function PriceManagementPageView() {
                           type="number"
                           min="0"
                           step="0.01"
-                          aria-label={`Base price for ${product.name}`}
+                          aria-label={`Unit cost for ${product.name}`}
                           value={draft.base ?? ""}
                           onChange={(event) => editBase(product, event.target.value)}
                           className="no-spinner w-full rounded-lg border border-[#e2e8f0] bg-white py-1 pl-5 pr-2 text-right tabular-nums text-slate-900"
@@ -338,7 +340,7 @@ function PriceManagementPageView() {
       <ConfirmDialog
         open={Boolean(priceToSave)}
         title="Save price changes?"
-        message={priceToSave ? `Save the updated base and selling prices for ${priceToSave.name}?` : undefined}
+        message={priceToSave ? `Save the updated unit cost and selling prices for ${priceToSave.name}?` : undefined}
         confirmLabel="Save"
         cancelLabel="Cancel"
         busy={savingPrice}
@@ -347,8 +349,8 @@ function PriceManagementPageView() {
       />
       </> : <div className="space-y-5">
         <div className="flex flex-wrap items-end gap-3 rounded-2xl border border-[#e2e8f0] bg-white p-4">
-          <label className="flex flex-col gap-1 text-xs text-slate-500">Start Date<input type="date" value={historyFrom} onChange={(event) => setHistoryFrom(event.target.value)} className="rounded-lg border border-[#e2e8f0] px-3 py-2 text-sm text-slate-800" /></label>
-          <label className="flex flex-col gap-1 text-xs text-slate-500">End Date<input type="date" value={historyTo} onChange={(event) => setHistoryTo(event.target.value)} className="rounded-lg border border-[#e2e8f0] px-3 py-2 text-sm text-slate-800" /></label>
+          <label className="flex flex-col gap-1 text-xs text-slate-500">Start Date<DatePicker value={historyFrom} onChange={setHistoryFrom} ariaLabel="Start date" /></label>
+          <label className="flex flex-col gap-1 text-xs text-slate-500">End Date<DatePicker value={historyTo} onChange={setHistoryTo} ariaLabel="End date" /></label>
           <input type="search" value={historySearch} onChange={(event) => setHistorySearch(event.target.value)} placeholder="Search product name" className="min-w-56 flex-1 rounded-lg border border-[#e2e8f0] px-3 py-2 text-sm" />
           <button type="button" onClick={() => { setHistoryFrom(""); setHistoryTo(""); setHistorySearch(""); }} className="rounded-lg border border-[#e2e8f0] px-3 py-2 text-sm text-slate-600">Clear / All Dates</button>
         </div>
@@ -358,17 +360,19 @@ function PriceManagementPageView() {
               <tr>
                 <th className="whitespace-nowrap px-4 py-3">Date / Time</th>
                 <th className="px-4 py-3">Product</th>
-                <th className="whitespace-nowrap px-4 py-3">Prev. Base Price</th>
+                <th className="whitespace-nowrap px-4 py-3">Prev. Unit Cost</th>
                 <th className="whitespace-nowrap px-4 py-3">Prev. Margin %</th>
                 <th className="whitespace-nowrap px-4 py-3">Prev. Selling Price</th>
-                <th className="whitespace-nowrap px-4 py-3">New Base Price</th>
+                <th className="whitespace-nowrap px-4 py-3">New Unit Cost</th>
                 <th className="whitespace-nowrap px-4 py-3">New Margin %</th>
                 <th className="whitespace-nowrap px-4 py-3">New Selling Price</th>
+                <th className="whitespace-nowrap px-4 py-3">Source / Context</th>
+                <th className="whitespace-nowrap px-4 py-3">Changed By</th>
               </tr>
             </thead>
             <tbody>
-              {historyLoading ? <tr><td colSpan={8} className="px-4 py-8 text-center text-slate-500">Loading price history...</td></tr> : null}
-              {!historyLoading && priceHistory.length === 0 ? <tr><td colSpan={8} className="px-4 py-8 text-center text-slate-500">No price changes match the selected filters.</td></tr> : null}
+              {historyLoading ? <tr><td colSpan={10} className="px-4 py-8 text-center text-slate-500">Loading price history...</td></tr> : null}
+              {!historyLoading && priceHistory.length === 0 ? <tr><td colSpan={10} className="px-4 py-8 text-center text-slate-500">No price changes match the selected filters.</td></tr> : null}
               {priceHistory.map((entry) => {
                 const baseChanged = priceChanged(entry.previous_base_price, entry.new_base_price);
                 const marginChanged = priceChanged(entry.previous_margin_pct, entry.new_margin_pct);
@@ -376,7 +380,7 @@ function PriceManagementPageView() {
                 const changedClass = "font-semibold text-blue-700";
                 return (
                   <tr key={entry.history_id} className="border-t border-[#e2e8f0]">
-                    <td className="whitespace-nowrap px-4 py-3">{new Date(entry.changed_at).toLocaleString()}</td>
+                    <td className="whitespace-nowrap px-4 py-3">{formatDateTimeMDY(entry.changed_at)}</td>
                     <td className="px-4 py-3">{entry.product.name}</td>
                     <td className={`whitespace-nowrap px-4 py-3 ${baseChanged ? "text-slate-500" : "text-slate-700"}`}>{formatPrice(entry.previous_base_price)}</td>
                     <td className={`whitespace-nowrap px-4 py-3 ${marginChanged ? "text-slate-500" : "text-slate-700"}`}>{Number(entry.previous_margin_pct).toFixed(2)}%</td>
@@ -384,6 +388,8 @@ function PriceManagementPageView() {
                     <td className={`whitespace-nowrap px-4 py-3 ${baseChanged ? changedClass : "text-slate-700"}`}>{formatPrice(entry.new_base_price)}</td>
                     <td className={`whitespace-nowrap px-4 py-3 ${marginChanged ? changedClass : "text-slate-700"}`}>{Number(entry.new_margin_pct).toFixed(2)}%</td>
                     <td className={`whitespace-nowrap px-4 py-3 ${sellingChanged ? changedClass : "text-slate-700"}`}>{formatPrice(entry.new_selling_price)}</td>
+                    <td className="px-4 py-3"><div>{entry.source || "Price Management"}</div>{entry.context ? <div className="text-xs text-slate-500">{entry.context}</div> : null}</td>
+                    <td className="px-4 py-3"><div>{entry.changedBy?.full_name || "Unknown"} ({entry.changed_by_role === "admin" ? "Admin" : "Cashier"})</div>{entry.authorizedBy ? <div className="text-xs text-slate-500">Authorized by {entry.authorizedBy.full_name} (Admin)</div> : null}</td>
                   </tr>
                 );
               })}

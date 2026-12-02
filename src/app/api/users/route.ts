@@ -75,7 +75,7 @@ export async function POST(req: NextRequest) {
     await writeAuditLog(db, {
       user: session,
       action: "USER_CREATE",
-      module: "Settings",
+      module: "File Maintenance",
       details: `Created ${user.role} account for ${user.full_name} (${user.username})`,
     });
 

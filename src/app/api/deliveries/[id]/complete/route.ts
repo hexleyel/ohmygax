@@ -11,6 +11,7 @@ import { loadSettings } from "@/lib/settings";
 import { calculateVatAmount } from "@/lib/calc";
 import { isCylinderProduct } from "@/lib/productCategories";
 import type { Prisma } from "@/generated/prisma/client";
+import { isCashierLockedForToday } from "@/lib/cashierShift";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -18,6 +19,9 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   const { id } = await params;
   try {
     const session = requireAuth(req);
+    if (session.role === "cashier" && await isCashierLockedForToday(session.user_id)) {
+      return NextResponse.json({ error: "Your shift has ended for today. Delivery operations are locked until tomorrow." }, { status: 403 });
+    }
     const delivery_id = Number(id);
     const body = await req.json().catch(() => ({}));
     const amountReceived = Number(body.amount_received);
@@ -30,8 +34,9 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     }
     const requestedSessionId = Number(body.session_id);
 
-    let activeShift = await db.cashSession.findFirst({
+    const activeShift = await db.cashSession.findFirst({
       where: {
+        user_id: session.user_id,
         status: "open",
         ...(Number.isInteger(requestedSessionId) && requestedSessionId > 0
           ? { session_id: requestedSessionId }
@@ -39,13 +44,6 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       },
       orderBy: { opened_at: "desc" },
     });
-    if (!activeShift && Number.isInteger(requestedSessionId) && requestedSessionId > 0) {
-      activeShift = await db.cashSession.findFirst({
-        where: { status: "open" },
-        orderBy: { opened_at: "desc" },
-      });
-    }
-    console.log("Backend Shift Query Result:", activeShift);
     if (!activeShift) {
       return NextResponse.json({ error: "No open shift found. Please open a cash shift in Cash Management or POS before processing deliveries." }, { status: 400 });
     }
@@ -54,7 +52,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
 
     const delivery = await db.delivery.findUnique({
       where: { delivery_id },
-      include: { customer: true, items: { include: { product: true } } },
+      include: { customer: true, items: { include: { product: true } }, appliedDiscounts: { orderBy: { sequence: "asc" } } },
     });
     if (!delivery) return NextResponse.json({ error: "Not found" }, { status: 404 });
     if (delivery.status === "completed") {
@@ -74,22 +72,19 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     }
     const cylinderFeeRate = Number.isFinite(settings.cylinderFee) ? settings.cylinderFee : 150;
     const subtotal = Number(delivery.items.reduce((sum, item) => sum + Number(item.product.selling_price) * item.quantity, 0).toFixed(2));
-    const bulkDiscount = Number(delivery.items.reduce((sum, item) =>
-      sum + (isCylinderProduct(item.product, cylinderCodes) && item.quantity >= settings.bulkDiscountThreshold
-        ? Number(item.product.selling_price) * item.quantity * settings.bulkDiscountRate / 100
-        : 0), 0).toFixed(2));
+    const discountAmount = Number(delivery.discount_amount || 0);
     const cylinderFee = Number(((maxReturnedCylinders - emptyCylindersReturned) * cylinderFeeRate).toFixed(2));
     const deliveryFeeRate = Number.isFinite(settings.deliveryFeePerUnit) ? settings.deliveryFeePerUnit : 15;
     const deliveryFee = Number(cylinderItems.reduce((sum, item) => sum + item.quantity * deliveryFeeRate, 0).toFixed(2));
-    const vat = calculateVatAmount(subtotal, settings.vatRate);
-    const total = Number((subtotal + vat + cylinderFee + deliveryFee - bulkDiscount).toFixed(2));
+    const vat = calculateVatAmount(Math.max(0, subtotal - discountAmount), settings.vatRate);
+    const total = Number((subtotal + cylinderFee + deliveryFee - discountAmount).toFixed(2));
     if (amountReceived < total) {
       return NextResponse.json({ error: "Amount received is less than the total amount due." }, { status: 400 });
     }
 
     const updated = await db.$transaction(async (tx) => {
       const currentShift = await tx.cashSession.findFirst({
-        where: { session_id: activeSessionId, status: "open" },
+        where: { session_id: activeSessionId, user_id: session.user_id, status: "open" },
       });
       if (!currentShift) throw new ConflictError("No open shift found. Please open a cash shift in Cash Management or POS before processing deliveries.");
       // Re-check status inside the transaction so two concurrent completion
@@ -168,14 +163,14 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
 
       const result = await tx.delivery.findUniqueOrThrow({
         where: { delivery_id },
-        include: { customer: true, items: { include: { product: true } } },
+        include: { customer: true, items: { include: { product: true } }, appliedDiscounts: { orderBy: { sequence: "asc" } } },
       });
 
       const transactionData: Prisma.TransactionUncheckedCreateInput = {
         user_id: session.user_id,
         subtotal,
         cylinder_fee: cylinderFee,
-        discount_amount: bulkDiscount,
+        discount_amount: discountAmount,
         vat_amount: vat,
         total_amount: total,
         payment_method: delivery.payment_method === "gcash" ? "gcash" : "cash",
@@ -186,8 +181,19 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         session_id: currentShift.session_id,
         source_delivery_id: delivery.delivery_id,
         reference_no: delivery.reference_no,
+        discount_id: delivery.appliedDiscounts.find((discount) => discount.discount_id !== null)?.discount_id ?? null,
       };
       const transaction = await tx.transaction.create({ data: transactionData });
+      const transactionDiscounts = delivery.appliedDiscounts.filter((discount) => discount.discount_id !== null);
+      if (transactionDiscounts.length) {
+        await tx.transactionDiscount.createMany({
+          data: transactionDiscounts.map((discount) => ({
+            transaction_id: transaction.transaction_id,
+            discount_id: discount.discount_id!,
+            amount: discount.amount,
+          })),
+        });
+      }
       for (const item of delivery.items) {
         const lineTotal = Number((Number(item.product.selling_price) * item.quantity).toFixed(2));
         await tx.transactionDetail.create({

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import {
   Bar,
   BarChart,
@@ -13,10 +14,11 @@ import {
 } from "recharts";
 import { useSession } from "@/context/SessionContext";
 import { getDashboardSummary } from "@/utils/api-services/reportService";
+import { formatDateMDY } from "@/lib/format";
 
 type Summary = {
   totalProducts: number;
-  lowStockAlerts: { name: string; stock_qty: number; min_stock: number }[];
+  lowStockAlerts: { product_id: number; sku: string; name: string; category: string; uom: string; stock_qty: number; min_stock: number }[];
   totalInventoryValue: number;
   cylinderStockBySize: { name: string; full: number; empty: number }[];
   weeklyEmptyReturns: { day: string; qty: number }[];
@@ -36,9 +38,7 @@ export default function DashboardPage() {
   }, []);
 
   const today = new Date();
-  const dayLabel = today
-    .toLocaleDateString("en-US", { weekday: "short", day: "2-digit", month: "short", year: "numeric" })
-    .toUpperCase();
+  const dayLabel = formatDateMDY(today);
 
   return (
     <div className="min-h-screen bg-slate-50 p-6 text-slate-900">
@@ -126,19 +126,28 @@ export default function DashboardPage() {
 
           <div className="grid gap-4 lg:grid-cols-2">
             <div className="rounded-2xl border border-[#e2e8f0] bg-[#ffffff] p-5">
-              <p className="mb-3 text-sm font-semibold uppercase tracking-wide text-slate-600">
-                Low Stock Alerts
-              </p>
+              <div className="mb-3 flex items-center justify-between gap-3">
+                <p className="text-sm font-semibold uppercase tracking-wide text-slate-600">Low Stock Alerts</p>
+                {summary.lowStockAlerts.length > 0 ? (
+                  <Link
+                    href={`/transactions/purchase-orders?${summary.lowStockAlerts.map((item) => `restockProductId=${item.product_id}`).join("&")}`}
+                    className="shrink-0 rounded-lg border border-blue-200 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-50"
+                  >
+                    Restock
+                  </Link>
+                ) : null}
+              </div>
               {summary.lowStockAlerts.length === 0 ? (
                 <p className="text-sm text-slate-500">All stock levels are healthy.</p>
               ) : (
                 <div className="space-y-2">
                   {summary.lowStockAlerts.map((item) => (
-                    <div key={item.name} className="flex justify-between text-sm">
-                      <span className="text-slate-600">{item.name}</span>
-                      <span className="text-amber-700">
-                        {item.stock_qty} / {item.min_stock} min
-                      </span>
+                    <div key={item.product_id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                      <div>
+                        <span className="text-slate-600">{item.name}</span>
+                        <span className="ml-2 text-xs text-slate-400">{item.sku} · {item.category} · {item.uom}</span>
+                        <span className="ml-2 text-amber-700">{item.stock_qty} / {item.min_stock} min</span>
+                      </div>
                     </div>
                   ))}
                 </div>

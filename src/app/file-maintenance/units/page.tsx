@@ -168,8 +168,8 @@ function UnitsPageView() {
           </h1>
           <p className="mt-1 text-sm text-slate-500">{uoms.length} UNITS</p>
         </div>
-        {!showForm ? (
-          <div className="flex gap-2">
+        <div className="flex gap-2">
+          {!showForm ? (
           <button
             type="button"
             onClick={() => void openArchive()}
@@ -177,15 +177,9 @@ function UnitsPageView() {
           >
             View Archive
           </button>
-          <button
-            type="button"
-            onClick={startAdd}
-            className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700"
-          >
-            New Unit
-          </button>
-          </div>
-        ) : null}
+          ) : null}
+          <button type="button" onClick={() => showForm ? closeForm() : startAdd()} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700">{showForm ? "Close Form" : "New Unit"}</button>
+        </div>
       </div>
 
       {success && !showArchive ? <p role="status" className="mb-4 rounded-lg bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-700">{success}</p> : null}
@@ -253,7 +247,7 @@ function UnitsPageView() {
         </p>
       ) : null}
 
-      <div className="overflow-x-auto rounded-2xl border border-[#e2e8f0] bg-[#ffffff]">
+      {!showForm ? <div className="overflow-x-auto rounded-2xl border border-[#e2e8f0] bg-[#ffffff]">
         <table className="min-w-full text-left text-sm">
           <thead className="bg-[#f1f5f9] text-slate-500">
             <tr>
@@ -310,7 +304,7 @@ function UnitsPageView() {
             )}
           </tbody>
         </table>
-      </div>
+      </div> : null}
 
       <ConfirmDialog
         open={saveConfirmOpen}

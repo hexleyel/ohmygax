@@ -13,7 +13,11 @@ export async function GET(req: NextRequest) {
     const requestedOffset = Number(params.get("tzOffset"));
     const tzOffset = Number.isFinite(requestedOffset) && Math.abs(requestedOffset) <= 840 ? requestedOffset : 0;
     const histories = await db.priceHistory.findMany({
-      include: { product: { select: { sku: true, name: true } }, changedBy: { select: { full_name: true } } },
+      include: {
+        product: { select: { sku: true, name: true } },
+        changedBy: { select: { full_name: true } },
+        authorizedBy: { select: { full_name: true, role: true } },
+      },
       orderBy: [{ changed_at: "desc" }, { history_id: "desc" }],
     });
     const searchLower = search.toLowerCase();

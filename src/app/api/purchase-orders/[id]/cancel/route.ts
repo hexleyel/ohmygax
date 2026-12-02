@@ -3,6 +3,7 @@ import db from "@/lib/db";
 import { AuthError, requireAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
 import { serialize } from "@/lib/serialize";
+import { rejectMutationAfterXReport } from "@/lib/shiftMutationGuard";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -10,6 +11,8 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   const { id } = await params;
   try {
     const session = requireAuth(req, "admin");
+    const lockResponse = await rejectMutationAfterXReport(session.user_id);
+    if (lockResponse) return lockResponse;
     const po_id = Number(id);
 
     const order = await db.purchaseOrder.findUnique({

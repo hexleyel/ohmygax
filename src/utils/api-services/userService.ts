@@ -46,7 +46,10 @@ export async function changeOwnPassword(current_password: string, new_password: 
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ current_password, new_password }),
   });
-  const result = await res.json();
+  const result = await res.json().catch(() => null);
+  if (!result || typeof result !== "object") {
+    throw new Error(res.ok ? "The password service returned an invalid response." : "Could not update your password. Please try again.");
+  }
   if (!res.ok) throw new Error(result.error || "Failed to change password");
   return result;
 }

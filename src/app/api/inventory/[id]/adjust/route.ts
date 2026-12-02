@@ -15,7 +15,8 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     const body = await req.json();
     const product_id = Number(id);
     const bodyProductId = body.productId === undefined ? product_id : Number(body.productId);
-    const deductionQuantity = Math.abs(Number(body.adjustmentQuantity ?? body.adjustment ?? body.delta));
+    const quantity = Math.abs(Number(body.adjustmentQuantity ?? body.adjustment ?? body.delta));
+    const mode = String(body.mode ?? "DEDUCT").trim().toUpperCase();
     const reason = typeof body.reason === "string" ? body.reason.trim() : "";
     const rawStockType = body.stockTier ?? body.stock_type ?? body.tier;
     const normalizedStockType = typeof rawStockType === "string" ? rawStockType.toLowerCase() : "";
@@ -27,13 +28,14 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       !Number.isInteger(product_id) ||
       product_id <= 0 ||
       bodyProductId !== product_id ||
-      !Number.isInteger(deductionQuantity) ||
-      deductionQuantity <= 0 ||
+      !Number.isInteger(quantity) ||
+      quantity <= 0 ||
+      !["ADD", "DEDUCT"].includes(mode) ||
       !stockType ||
       !reason
     ) {
       return NextResponse.json(
-        { error: "A matching product ID, stock tier, positive whole-number deduction, and reason are required." },
+        { error: "A matching product ID, stock tier, positive whole-number quantity, adjustment mode, and reason are required." },
         { status: 400 },
       );
     }
@@ -44,17 +46,17 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
 
       const tiers = stockTierQuantities(product);
       const selectedQty = stockType === "new" ? tiers.newStock : tiers.oldStock;
-      if (selectedQty < deductionQuantity) {
+      if (mode === "DEDUCT" && selectedQty < quantity) {
         throw new InsufficientStockError(product.name);
       }
 
-      const deduction = -deductionQuantity;
-      const nextNew = tiers.newStock + (stockType === "new" ? deduction : 0);
-      const nextOld = tiers.oldStock + (stockType === "old" ? deduction : 0);
+      const delta = mode === "ADD" ? quantity : -quantity;
+      const nextNew = tiers.newStock + (stockType === "new" ? delta : 0);
+      const nextOld = tiers.oldStock + (stockType === "old" ? delta : 0);
       const stockUpdate = await tx.product.updateMany({
         where: { product_id, stock_qty: product.stock_qty },
         data: {
-          stock_qty: { increment: deduction },
+          stock_qty: { increment: delta },
           new_stock_qty: nextNew,
           old_stock_qty: nextOld,
         },
@@ -71,7 +73,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         data: {
           product_id,
           change_type: "adjustment",
-          quantity: deduction,
+          quantity: delta,
           // InventoryLog.reason is VARCHAR(255). Keep the tier prefix intact
           // while ensuring a long optional note cannot reject the stock write.
           reason: `${tierLabel}${reason ? `: ${reason}` : ""}`.slice(0, 255),
@@ -88,7 +90,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         user: session,
         action: "STOCK_ADJUST",
         module: "Stock Adjustment",
-        details: `${deductionQuantity} deducted from ${stockType === "new" ? "New Stocks" : "Old Stocks"} - ${updated.name}${reason ? ` - ${reason}` : ""}`,
+        details: `${mode === "ADD" ? "+" : "-"}${quantity} ${mode === "ADD" ? "added to" : "deducted from"} ${stockType === "new" ? "New Stocks" : "Old Stocks"} - ${updated.name}${reason ? ` - ${reason}` : ""}`,
       });
     } catch (auditError) {
       console.error("Stock adjustment audit log failed:", auditError);

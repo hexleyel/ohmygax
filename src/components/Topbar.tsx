@@ -1,9 +1,18 @@
 "use client";
 
 import { useSession } from "@/context/SessionContext";
+import { formatSystemDateTime } from "@/lib/date-time";
 import { useEffect, useState } from "react";
 
-export default function Topbar({ onMenuClick }: { onMenuClick?: () => void }) {
+export default function Topbar({
+  onMenuClick,
+  onSidebarToggle,
+  sidebarCollapsed = false,
+}: {
+  onMenuClick?: () => void;
+  onSidebarToggle?: () => void;
+  sidebarCollapsed?: boolean;
+}) {
   const { user } = useSession();
   const [now, setNow] = useState<Date | null>(null);
 
@@ -13,23 +22,24 @@ export default function Topbar({ onMenuClick }: { onMenuClick?: () => void }) {
     return () => window.clearInterval(intervalId);
   }, []);
 
-  const dateTime = now
-    ? new Intl.DateTimeFormat(undefined, {
-        weekday: "short",
-        month: "short",
-        day: "numeric",
-        year: "numeric",
-        hour: "numeric",
-        minute: "2-digit",
-        second: "2-digit",
-        hour12: true,
-      }).format(now).replace(/, (?=\d{1,2}:\d{2}:\d{2})/, " " + String.fromCharCode(183) + " ")
-    : "";
+  const dateTime = now ? formatSystemDateTime(now) : "";
 
   return (
     // Keep the dashboard header visible while the page below it is scrolled.
     <header className="sticky top-0 z-30 flex items-center justify-between gap-3 border-b border-[#e2e8f0] bg-[#ffffff] px-4 py-3 sm:px-6 sm:py-4">
       <div className="flex min-w-0 items-center gap-3">
+        <button
+          type="button"
+          onClick={onSidebarToggle}
+          aria-label={sidebarCollapsed ? "Show sidebar" : "Hide sidebar"}
+          aria-expanded={!sidebarCollapsed}
+          title={sidebarCollapsed ? "Show sidebar" : "Hide sidebar"}
+          className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#e2e8f0] text-slate-600 transition hover:border-blue-600 hover:text-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 lg:flex print:hidden"
+        >
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+            <path d="M3 5h14M3 10h14M3 15h14" />
+          </svg>
+        </button>
         <button
           type="button"
           onClick={onMenuClick}

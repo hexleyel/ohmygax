@@ -3,6 +3,7 @@ import db from "@/lib/db";
 import { AuthError, requireAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
 import { serialize } from "@/lib/serialize";
+import { getActiveCashSession, isCashierLockedForToday } from "@/lib/cashierShift";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -10,6 +11,12 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   const { id } = await params;
   try {
     const session = requireAuth(req);
+    if (session.role === "cashier" && await isCashierLockedForToday(session.user_id)) {
+      return NextResponse.json({ error: "Your shift has ended for today. Delivery operations are locked until tomorrow." }, { status: 403 });
+    }
+    if (!await getActiveCashSession(session.user_id)) {
+      return NextResponse.json({ error: "No active cash shift. Open a shift in Cash Management before processing deliveries." }, { status: 403 });
+    }
     const delivery_id = Number(id);
 
     // Completed deliveries already moved stock — cancelling them after the

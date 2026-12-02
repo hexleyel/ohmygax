@@ -6,8 +6,9 @@ import { serialize } from "@/lib/serialize";
 import { loadSettings } from "@/lib/settings";
 import { cylinderCategoryCodes } from "@/lib/categories";
 import { normalizePhMobile, PH_MOBILE_HINT } from "@/lib/validation";
-import { calculateVatAmount } from "@/lib/calc";
+import { calculateCartTotals } from "@/lib/calc";
 import { isCylinderProduct } from "@/lib/productCategories";
+import { getActiveCashSession, isCashierLockedForToday } from "@/lib/cashierShift";
 
 type RouteParams = { params: Promise<{ id: string }> };
 type Item = { product_id: number; quantity: number; without_cylinder_qty?: number; withoutCylinderQty?: number; withoutCylinder?: boolean };
@@ -15,8 +16,21 @@ type Item = { product_id: number; quantity: number; without_cylinder_qty?: numbe
 export async function PATCH(req: NextRequest, { params }: RouteParams) {
   try {
     const session = requireAuth(req);
+    if (session.role === "cashier" && await isCashierLockedForToday(session.user_id)) {
+      return NextResponse.json({ error: "Your shift has ended for today. Delivery operations are locked until tomorrow." }, { status: 403 });
+    }
+    if (!await getActiveCashSession(session.user_id)) {
+      return NextResponse.json({ error: "No active cash shift. Open a shift in Cash Management before processing deliveries." }, { status: 403 });
+    }
     const deliveryId = Number((await params).id);
     const body = await req.json();
+    if (body.discount_ids !== undefined && !Array.isArray(body.discount_ids)) {
+      return NextResponse.json({ error: "Discounts must be submitted as a list." }, { status: 400 });
+    }
+    const discountIds: number[] = (body.discount_ids ?? []).map(Number);
+    if (discountIds.some((id) => !Number.isInteger(id) || id <= 0) || new Set(discountIds).size !== discountIds.length) {
+      return NextResponse.json({ error: "Select each valid discount only once." }, { status: 400 });
+    }
     const customerId = Number(body.customer_id);
     const address = String(body.address ?? "").trim();
     const notes = String(body.notes ?? "").trim();
@@ -59,12 +73,14 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: "Only pending delivery orders can be edited." }, { status: 409 });
     }
 
-    const [customer, products, settings, cylinderCodes] = await Promise.all([
+    const [customer, products, settings, cylinderCodes, discounts] = await Promise.all([
       db.customer.findUnique({ where: { customer_id: customerId } }),
       db.product.findMany({ where: { product_id: { in: items.map((item) => item.product_id) } } }),
       loadSettings(),
       cylinderCategoryCodes(),
+      discountIds.length ? db.discount.findMany({ where: { discount_id: { in: discountIds }, status: "ACTIVE" } }) : Promise.resolve([]),
     ]);
+    if (discounts.length !== discountIds.length) return NextResponse.json({ error: "A selected discount is no longer active. Refresh the discount list and try again." }, { status: 400 });
     if (!customer) return NextResponse.json({ error: "Customer not found." }, { status: 404 });
     if (products.length !== items.length) {
       return NextResponse.json({ error: "One or more selected products could not be found." }, { status: 400 });
@@ -83,30 +99,63 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
         lineTotal: item.quantity * Number(product.selling_price) + cylinderFee,
       };
     });
-    const subtotal = Number(items.reduce((sum, item) => sum + item.quantity * Number(productMap.get(item.product_id)?.selling_price || 0), 0).toFixed(2));
-    const bulkDiscount = Number(items.reduce((sum, item) => {
-      const product = productMap.get(item.product_id)!;
-      return sum + (isCylinderProduct(product, cylinderCodes) && item.quantity >= settings.bulkDiscountThreshold
-        ? item.quantity * Number(product.selling_price) * settings.bulkDiscountRate / 100
-        : 0);
-    }, 0).toFixed(2));
+    const orderedDiscounts = discountIds.map((id) => discounts.find((discount) => discount.discount_id === id)!);
+    const cartTotals = calculateCartTotals(items.map((item) => ({
+      quantity: item.quantity,
+      unitPrice: Number(productMap.get(item.product_id)?.selling_price || 0),
+      cylinderEligible: isCylinderProduct(productMap.get(item.product_id), cylinderCodes),
+    })), {
+      vatRate: settings.vatRate,
+      cylinderFee: 0,
+      catalogDiscounts: orderedDiscounts.map((discount) => ({
+        discount_id: discount.discount_id,
+        code: discount.code,
+        name: discount.name,
+        type: discount.type as "PERCENTAGE" | "FIXED",
+        value: Number(discount.value),
+        threshold_units: discount.threshold_units,
+      })),
+    });
+    if (orderedDiscounts.length > 0 && !items.some((item) => isCylinderProduct(productMap.get(item.product_id), cylinderCodes))) {
+      return NextResponse.json({ error: "Discounts apply to LPG items only." }, { status: 400 });
+    }
+    const subtotal = cartTotals.subtotal;
+    const discountAmount = cartTotals.discountAmount;
     const cylinderFees = Number(lineData.reduce((sum, item) => sum + item.cylinder_fee, 0).toFixed(2));
     const deliveryFeeRate = Number.isFinite(settings.deliveryFeePerUnit) ? settings.deliveryFeePerUnit : 15;
     const deliveryFees = Number(lineData.reduce((sum, item) => sum + (isCylinderProduct(productMap.get(item.product_id), cylinderCodes) ? item.quantity * deliveryFeeRate : 0), 0).toFixed(2));
-    const vatAmount = calculateVatAmount(subtotal, settings.vatRate);
-    const total_amount = Number((subtotal + vatAmount + cylinderFees + deliveryFees - bulkDiscount).toFixed(2));
+    const vatAmount = cartTotals.vatAmount;
+    const total_amount = Number((subtotal + cylinderFees + deliveryFees - discountAmount).toFixed(2));
+    if (![subtotal, discountAmount, cylinderFees, deliveryFees, vatAmount, total_amount].every(Number.isFinite)) {
+      return NextResponse.json({ error: "Could not calculate a valid delivery total." }, { status: 400 });
+    }
     const updated = await db.$transaction(async (tx) => {
       await tx.delivery.update({
         where: { delivery_id: deliveryId },
-        data: { customer_id: customerId, address, eta: deliveryDate, notes: notes || null, total_amount, delivery_fee: deliveryFees, payment_method: paymentMethod, gcash_mobile: gcashMobile, gcash_reference: gcashReference },
+        data: { customer_id: customerId, address, eta: deliveryDate, notes: notes || null, total_amount, delivery_fee: deliveryFees, discount_amount: discountAmount, payment_method: paymentMethod, gcash_mobile: gcashMobile, gcash_reference: gcashReference },
       });
       await tx.deliveryItem.deleteMany({ where: { delivery_id: deliveryId } });
+      await tx.deliveryDiscount.deleteMany({ where: { delivery_id: deliveryId } });
       await tx.deliveryItem.createMany({
         data: lineData.map((item) => ({ delivery_id: deliveryId, product_id: item.product_id, quantity: item.quantity, without_cylinder_qty: item.without_cylinder_qty, cylinder_fee: item.cylinder_fee })),
       });
+      if (orderedDiscounts.length) {
+        await tx.deliveryDiscount.createMany({
+          data: orderedDiscounts.map((discount, index) => ({
+            delivery_id: deliveryId,
+            discount_id: discount.discount_id,
+            sequence: index,
+            code: discount.code,
+            name: discount.name,
+            type: discount.type,
+            value: Number(discount.value),
+            amount: cartTotals.appliedDiscounts[index]?.amount ?? 0,
+          })),
+        });
+      }
       const result = await tx.delivery.findUniqueOrThrow({
         where: { delivery_id: deliveryId },
-        include: { customer: true, items: { include: { product: true } } },
+        include: { customer: true, items: { include: { product: true } }, appliedDiscounts: { orderBy: { sequence: "asc" } } },
       });
       await writeAuditLog(tx, {
         user: session,

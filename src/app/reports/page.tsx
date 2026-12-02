@@ -4,8 +4,11 @@ import { useEffect, useState } from "react";
 import { getSalesReport } from "@/utils/api-services/reportService";
 import { listPurchaseOrders } from "@/utils/api-services/purchaseOrderService";
 import { listDeliveries } from "@/utils/api-services/deliveryService";
+import { listProducts } from "@/utils/api-services/productService";
 import AdminOnly from "@/components/AdminOnly";
 import Pagination, { clampPage, pageSlice } from "@/components/Pagination";
+import DatePicker from "@/components/DatePicker";
+import { formatDateMDY, formatDateTimeMDY } from "@/lib/format";
 
 const TABS = [
   "Sales",
@@ -32,6 +35,8 @@ function ReportsPageView() {
   const [orders, setOrders] = useState<any[]>([]);
   const [deliveries, setDeliveries] = useState<any[]>([]);
   const [stockHistory, setStockHistory] = useState<any[]>([]);
+  const [products, setProducts] = useState<{ product_id: number; sku: string; name: string }[]>([]);
+  const [stockHistoryProductId, setStockHistoryProductId] = useState("");
   const [stockHistoryLoading, setStockHistoryLoading] = useState(false);
   const [query, setQuery] = useState("");
   const [tablePage, setTablePage] = useState(1);
@@ -66,6 +71,16 @@ function ReportsPageView() {
     setSelectedYear(year);
     void load(today, today);
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    listProducts({ all: "1" })
+      .then((data) => { if (active) setProducts(Array.isArray(data) ? data : []); })
+      .catch((error) => {
+        if (active) setLoadError(error instanceof Error ? error.message : "Unable to load products for stock history.");
+      });
+    return () => { active = false; };
   }, []);
 
   useEffect(() => {
@@ -109,11 +124,11 @@ function ReportsPageView() {
   }
 
   function exportPdf() {
-    const generatedAt = new Date().toLocaleString();
+    const generatedAt = formatDateTimeMDY(new Date());
     const reportRows = tab === "Sales" || tab === "Annual" || tab === "Transactions"
       ? filteredTransactions.map((transaction: any) => [
           `Transaction ${transaction.transaction_id}`,
-          new Date(transaction.transaction_date).toLocaleString(),
+          formatDateTimeMDY(transaction.transaction_date),
           transaction.reference_no || "",
           transaction.payment_method || "",
           `Total: ${Number(transaction.total_amount || 0).toFixed(2)}`,
@@ -123,12 +138,12 @@ function ReportsPageView() {
             delivery.reference_no || `Delivery ${delivery.delivery_id}`,
             delivery.customer?.name || "",
             delivery.status || "",
-            delivery.eta ? new Date(delivery.eta).toLocaleDateString() : "",
+            formatDateMDY(delivery.eta),
             `Total: ${Number(delivery.total_amount || 0).toFixed(2)}`,
           ].join(" | "))
         : tab === "Stock History"
           ? filteredStockHistory.map((movement: any) => [
-              new Date(movement.date).toLocaleString(),
+              formatDateTimeMDY(movement.date),
               movement.sku || "",
               movement.product || "",
               movement.movement_action || movement.movement_type || "",
@@ -140,7 +155,7 @@ function ReportsPageView() {
               order.reference_no || `PO ${order.po_id}`,
               order.supplier?.name || "",
               order.status || "",
-              order.order_date ? new Date(order.order_date).toLocaleDateString() : "",
+              formatDateMDY(order.order_date),
               `Total: ${Number(order.total_amount || 0).toFixed(2)}`,
             ].join(" | "));
 
@@ -205,7 +220,9 @@ function ReportsPageView() {
   const filteredDeliveries = deliveries.filter((delivery) =>
     matches(delivery.delivery_id, delivery.reference_no, delivery.sales_order_no, delivery.customer?.name, delivery.status),
   );
-  const filteredStockHistory = stockHistory;
+  const filteredStockHistory = stockHistory.filter((movement: any) =>
+    !stockHistoryProductId || String(movement.product_id) === stockHistoryProductId,
+  );
   const filteredOrders = orders
     .filter((order) => (tab === "Receiving" ? order.status === "received" : true))
     .filter((order) => matches(order.po_id, order.supplier?.name, order.status));
@@ -238,20 +255,18 @@ function ReportsPageView() {
             <>
               <label className="flex items-center gap-2 text-xs text-slate-500">
                 Start Date
-                <input
-                  type="date"
+                <DatePicker
                   value={from}
-                  onChange={(e) => { setFrom(e.target.value); setTablePage(1); void load(e.target.value, to); }}
-                  className="rounded-lg border border-[#e2e8f0] bg-[#ffffff] px-3 py-2 text-sm text-slate-700"
+                  onChange={(value) => { setFrom(value); setTablePage(1); void load(value, to); }}
+                  ariaLabel="Start date"
                 />
               </label>
               <label className="flex items-center gap-2 text-xs text-slate-500">
                 End Date
-                <input
-                  type="date"
+                <DatePicker
                   value={to}
-                  onChange={(e) => { setTo(e.target.value); setTablePage(1); void load(from, e.target.value); }}
-                  className="rounded-lg border border-[#e2e8f0] bg-[#ffffff] px-3 py-2 text-sm text-slate-700"
+                  onChange={(value) => { setTo(value); setTablePage(1); void load(from, value); }}
+                  ariaLabel="End date"
                 />
               </label>
             </>
@@ -346,6 +361,7 @@ function ReportsPageView() {
       ) : null}
 
       {tab === "Transactions" && sales ? (
+        <>
         <div className="overflow-x-auto rounded-2xl border border-[#e2e8f0] bg-[#ffffff]">
           <table className="min-w-full text-left text-sm">
             <thead className="bg-[#f1f5f9] text-slate-500">
@@ -367,11 +383,13 @@ function ReportsPageView() {
               ))}
             </tbody>
           </table>
-          <Pagination page={transactionPage} total={filteredTransactions.length} onChange={setTablePage} label="transactions" />
         </div>
+        <Pagination page={transactionPage} total={filteredTransactions.length} onChange={setTablePage} label="transactions" />
+        </>
       ) : null}
 
       {tab === "Delivery" ? (
+        <>
         <div className="overflow-x-auto rounded-2xl border border-[#e2e8f0] bg-[#ffffff]">
           <table className="min-w-full text-left text-sm">
             <thead className="bg-[#f1f5f9] text-slate-500">
@@ -393,12 +411,30 @@ function ReportsPageView() {
               ))}
             </tbody>
           </table>
-          <Pagination page={deliveryPage} total={filteredDeliveries.length} onChange={setTablePage} label="deliveries" />
         </div>
+        <Pagination page={deliveryPage} total={filteredDeliveries.length} onChange={setTablePage} label="deliveries" />
+        </>
       ) : null}
 
       {tab === "Stock History" ? (
+        <>
         <div className="overflow-x-auto rounded-2xl border border-[#e2e8f0] bg-[#ffffff]">
+          <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 p-4">
+            <label htmlFor="stock-history-product" className="text-sm font-medium text-slate-700">Filter by Product</label>
+            <select
+              id="stock-history-product"
+              value={stockHistoryProductId}
+              onChange={(event) => { setStockHistoryProductId(event.target.value); setTablePage(1); }}
+              className="min-w-64 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800"
+            >
+              <option value="">All Products</option>
+              {products.map((product) => (
+                <option key={product.product_id} value={product.product_id}>
+                  {product.sku} - {product.name}
+                </option>
+              ))}
+            </select>
+          </div>
           <table className="min-w-full text-left text-sm">
             <thead className="bg-[#f1f5f9] text-slate-500"><tr>
               <th className="px-4 py-3">Date / Time</th><th className="px-4 py-3">Product</th>
@@ -409,7 +445,7 @@ function ReportsPageView() {
               {stockHistoryLoading ? <tr><td colSpan={7} className="px-4 py-6 text-center text-slate-500">Loading stock history...</td></tr> : null}
               {!stockHistoryLoading && pagedStockHistory.length === 0 ? <tr><td colSpan={7} className="px-4 py-6 text-center text-slate-500">No stock movements found for the selected filters.</td></tr> : null}
               {pagedStockHistory.map((movement: any) => <tr key={movement.log_id} className="border-t border-[#e2e8f0]">
-                <td className="px-4 py-3 whitespace-nowrap">{new Date(movement.date).toLocaleString()}</td>
+                <td className="px-4 py-3 whitespace-nowrap">{formatDateTimeMDY(movement.date)}</td>
                 <td className="px-4 py-3">{movement.sku} - {movement.product}</td>
                 <td className="px-4 py-3"><span>{movement.movement_action || String(movement.movement_type).replaceAll("_", " ")}</span>{movement.reason ? <span className="block text-xs text-slate-400">{movement.reason}</span> : null}</td>
                 <td className={`px-4 py-3 tabular-nums ${movement.quantity_change > 0 ? "text-emerald-700" : movement.quantity_change < 0 ? "text-red-600" : "text-slate-600"}`}>{movement.quantity_change > 0 ? "+" : ""}{movement.quantity_change}</td>
@@ -418,10 +454,12 @@ function ReportsPageView() {
               </tr>)}
             </tbody>
           </table>
-          <Pagination page={stockHistoryPage} total={filteredStockHistory.length} onChange={setTablePage} label="stock movements" />
         </div>
+        <Pagination page={stockHistoryPage} total={filteredStockHistory.length} onChange={setTablePage} label="stock movements" />
+        </>
       ) : null}
       {(tab === "Purchase Orders" || tab === "Receiving") ? (
+        <>
         <div className="overflow-x-auto rounded-2xl border border-[#e2e8f0] bg-[#ffffff]">
           <table className="min-w-full text-left text-sm">
             <thead className="bg-[#f1f5f9] text-slate-500">
@@ -443,8 +481,9 @@ function ReportsPageView() {
                 ))}
             </tbody>
           </table>
-          <Pagination page={ordersPage} total={filteredOrders.length} onChange={setTablePage} label={tab === "Receiving" ? "receiving records" : "purchase orders"} />
         </div>
+        <Pagination page={ordersPage} total={filteredOrders.length} onChange={setTablePage} label={tab === "Receiving" ? "receiving records" : "purchase orders"} />
+        </>
       ) : null}
     </div>
   );

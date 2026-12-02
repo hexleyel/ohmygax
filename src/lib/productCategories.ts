@@ -29,6 +29,7 @@ export function isCylinderProduct(
     || normalizedCode === "lpg"
     || Boolean(categoryCodes?.has(String(categoryName ?? "")))
     || Boolean(categoryCodes?.has(String(categoryCode ?? "")))
+    || sku.startsWith("CYL-")
     || sku.startsWith("LPG-")
     || normalizedName.includes("lpg cylinder");
 }

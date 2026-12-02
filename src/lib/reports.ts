@@ -1,22 +1,34 @@
 import db from "@/lib/db";
 import { loadSettings } from "@/lib/settings";
 
-export async function buildInterimSalesSummary() {
+export async function buildInterimSalesSummary(sessionId?: number) {
   const settings = await loadSettings();
   const since = settings.lastZReportAt ? new Date(settings.lastZReportAt) : new Date(0);
-  if (!settings.lastZReportAt) {
+  if (!settings.lastZReportAt && sessionId === undefined) {
     since.setHours(0, 0, 0, 0);
   }
 
   // POS sales are normally tied to a session, but completed deliveries may
   // happen without an open drawer. Include all sales in the reporting window
   // by transaction timestamp so those deliveries remain in X/Z totals.
-  const latestSession = await db.cashSession.findFirst({
-    orderBy: { opened_at: "desc" },
-  });
+  const latestSession = sessionId !== undefined
+    ? await db.cashSession.findUnique({ where: { session_id: sessionId } })
+    : await db.cashSession.findFirst({ orderBy: { opened_at: "desc" } });
+  const openShift = sessionId === undefined
+    ? await db.cashSession.findFirst({
+        where: { status: "open" },
+        orderBy: { opened_at: "desc" },
+        include: { user: { select: { full_name: true } } },
+      })
+    : null;
   const transactions = await db.transaction.findMany({
-    where: { voided: false, transaction_date: { gte: since } },
+    where: sessionId !== undefined
+      ? { voided: false, session_id: sessionId }
+      : { voided: false, transaction_date: { gte: since } },
   });
+  if (sessionId !== undefined && latestSession) {
+    since.setTime(latestSession.opened_at.getTime());
+  }
 
   const totalSales = transactions.reduce((sum, t) => sum + Number(t.total_amount), 0);
   const totalVat = transactions.reduce((sum, t) => sum + Number(t.vat_amount), 0);
@@ -39,15 +51,6 @@ export async function buildInterimSalesSummary() {
       ? Number(latestSession.actual_cash_counted)
       : null;
 
-  // A Z report may only be generated once the shift has been closed and the
-  // drawer counted, and only if that shift hasn't been reported on already.
-  const shiftClosed = latestSession?.status === "closed";
-  const countedCash = actualCashCounted !== null;
-  const closedAfterLastZ =
-    !!latestSession?.closed_at &&
-    (!settings.lastZReportAt ||
-      new Date(latestSession.closed_at) > new Date(settings.lastZReportAt));
-
   return {
     terminal: "#01",
     since: since.toISOString(),
@@ -66,6 +69,11 @@ export async function buildInterimSalesSummary() {
     actualCashCounted,
     cashDenominations: latestSession?.cash_denominations ?? null,
     shiftStatus: latestSession?.status ?? null,
-    canGenerateZ: shiftClosed && countedCash && closedAfterLastZ,
+    openShift: openShift ? {
+      sessionId: openShift.session_id,
+      userName: openShift.user.full_name,
+      openedAt: openShift.opened_at.toISOString(),
+    } : null,
+    canGenerateZ: sessionId === undefined && !openShift,
   };
 }
