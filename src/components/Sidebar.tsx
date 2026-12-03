@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   SIDEBAR_NAV,
   type SidebarGroupItem,
@@ -26,9 +26,13 @@ export default function Sidebar({
 }: SidebarProps) {
   const pathname = usePathname();
   const { user, requestLogout } = useSession();
-  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>(
-    {},
-  );
+  const routeGroup = SIDEBAR_NAV.find((item) => item.type === "group" && item.items.some((child) => isActivePath(pathname, child.href)));
+  const [activeGroup, setActiveGroup] = useState<string | null>(routeGroup?.type === "group" ? routeGroup.label : null);
+
+  useEffect(() => {
+    const nextGroup = SIDEBAR_NAV.find((item) => item.type === "group" && item.items.some((child) => isActivePath(pathname, child.href)));
+    setActiveGroup(nextGroup?.type === "group" ? nextGroup.label : null);
+  }, [pathname]);
 
   const visibleNav = useMemo(() => {
     const isAdmin = user?.role === "admin";
@@ -53,9 +57,7 @@ export default function Sidebar({
     );
   }, [user]);
 
-  const toggleGroup = (label: string) => {
-    setExpandedGroups((current) => ({ ...current, [label]: !current[label] }));
-  };
+  const toggleGroup = (label: string) => setActiveGroup((current) => current === label ? null : label);
 
   return (
     <>
@@ -128,7 +130,7 @@ export default function Sidebar({
                 <Link
                   key={item.href}
                   href={item.href}
-                  className={`block rounded-lg px-3 py-2 text-sm transition ${
+                  className={`block rounded-lg px-3 py-2 text-sm font-semibold uppercase transition ${
                     isActivePath(pathname, item.href)
                       ? "bg-blue-600/10 text-blue-600"
                       : "text-slate-600 hover:bg-blue-600/10 hover:text-blue-600"
@@ -141,7 +143,7 @@ export default function Sidebar({
 
             const group = item as SidebarGroupItem;
             const hasActiveChild = group.items.some((child) => isActivePath(pathname, child.href));
-            const isOpen = expandedGroups[group.label] ?? hasActiveChild;
+            const isOpen = activeGroup === group.label;
 
             return (
               <div key={group.label}>

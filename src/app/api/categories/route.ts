@@ -66,7 +66,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Category name is required." }, { status: 400 });
     }
     if (!prefixCode) return NextResponse.json({ error: "Prefix code is required." }, { status: 400 });
-    if (!isValidCategoryPrefix(prefixCode)) return NextResponse.json({ error: "Prefix code must contain 1–10 uppercase letters or numbers." }, { status: 400 });
+    if (!isValidCategoryPrefix(prefixCode)) return NextResponse.json({ error: "Prefix code must contain 3 or 4 uppercase letters or numbers." }, { status: 400 });
     const status = body.status ?? "active";
     if (status !== "active" && status !== "archived") {
       return NextResponse.json({ error: "Status must be active or archived." }, { status: 400 });

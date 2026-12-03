@@ -32,7 +32,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       loadSettings(),
       db.delivery.findUnique({
       where: { delivery_id },
-      include: { items: { include: { product: true } }, appliedDiscounts: { orderBy: { sequence: "asc" } } },
+      include: { items: { include: { product: true } }, appliedDiscounts: { orderBy: { sequence: "asc" } }, customFees: true },
       }),
     ]);
     if (!delivery) return NextResponse.json({ error: "Not found" }, { status: 404 });
@@ -48,7 +48,8 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     const cylinderFeeRate = Number.isFinite(settings.cylinderFee) ? settings.cylinderFee : 150;
     const cylinderFeeTotal = Number((Math.max(0, maxCylinders - emptyCylindersReturned) * cylinderFeeRate).toFixed(2));
     const deliveryFee = Number(delivery.delivery_fee || 0);
-    const total = Number((subtotal + cylinderFeeTotal + deliveryFee - discountAmount).toFixed(2));
+    const customFeeTotal = Number(delivery.customFees.reduce((sum, fee) => sum + Number(fee.amount), 0).toFixed(2));
+    const total = Number((subtotal + cylinderFeeTotal + deliveryFee + customFeeTotal - discountAmount).toFixed(2));
 
     // Only a pending delivery can be dispatched.
     try {
@@ -91,7 +92,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
 
     const updated = await db.delivery.findUniqueOrThrow({
       where: { delivery_id },
-      include: { customer: true, items: { include: { product: true } }, appliedDiscounts: { orderBy: { sequence: "asc" } } },
+      include: { customer: true, items: { include: { product: true } }, appliedDiscounts: { orderBy: { sequence: "asc" } }, customFees: true },
     });
 
     await writeAuditLog(db, {

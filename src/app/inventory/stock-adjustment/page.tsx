@@ -208,26 +208,39 @@ function StockAdjustmentPageView() {
               {selected.product.uom.toUpperCase()}
             </p>
 
-            <label className="mb-1 block text-sm text-slate-500" htmlFor="adjustment-stock-tier">Stock type</label>
-            <select
-              id="adjustment-stock-tier"
-              value={selected.tier}
-              onChange={(e) => setSelected((current) => current ? { ...current, tier: e.target.value as StockTier } : current)}
-              className="mb-4 w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm text-slate-900"
-            >
-              <option value="old">Current Stock</option>
-              <option value="new">Reserve Stock</option>
-            </select>
+            <fieldset className="mb-4">
+              <legend className="mb-2 block text-sm text-slate-500">Stock type</legend>
+              <div className="flex flex-wrap gap-4">
+                <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-700">
+                  <input type="radio" name="stockType" value="old" checked={selected.tier === "old"} onChange={() => setSelected((current) => current ? { ...current, tier: "old" } : current)} />
+                  Current Stock
+                </label>
+                <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-700">
+                  <input type="radio" name="stockType" value="new" checked={selected.tier === "new"} onChange={() => setSelected((current) => current ? { ...current, tier: "new" } : current)} />
+                  Reserve Stock
+                </label>
+              </div>
+            </fieldset>
 
-            <label className="mb-1 block text-sm text-slate-500" htmlFor="adjustment-mode">Adjustment mode</label>
-            <select id="adjustment-mode" value={mode} onChange={(event) => setMode(event.target.value as AdjustmentMode)} className="mb-4 w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm">
-              <option value="DEDUCT">Deduct (-)</option><option value="ADD">Add (+)</option>
-            </select>
+            <fieldset className="mb-4">
+              <legend className="mb-2 block text-sm text-slate-500">Adjustment mode</legend>
+              <div className="flex flex-wrap gap-4">
+                <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-700">
+                  <input type="radio" name="adjustmentMode" value="DEDUCT" checked={mode === "DEDUCT"} onChange={() => setMode("DEDUCT")} />
+                  Deduct (-)
+                </label>
+                <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-700">
+                  <input type="radio" name="adjustmentMode" value="ADD" checked={mode === "ADD"} onChange={() => setMode("ADD")} />
+                  Add (+)
+                </label>
+              </div>
+            </fieldset>
 
-            <label className="mb-1 block text-sm text-slate-500">
+            <label htmlFor="adjustment-quantity" className="mb-1 block text-sm text-slate-500">
               Quantity to {mode === "ADD" ? "Add" : "Deduct"}
             </label>
             <input
+              id="adjustment-quantity"
               type="number"
               min="1"
               step={1}

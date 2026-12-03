@@ -33,7 +33,7 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
       ? normalizeCategoryPrefix(body.prefixCode)
       : existing.prefixCode;
     if (!nextPrefixCode) return NextResponse.json({ error: "Prefix code is required." }, { status: 400 });
-    if (!isValidCategoryPrefix(nextPrefixCode)) return NextResponse.json({ error: "Prefix code must contain 1–10 uppercase letters or numbers." }, { status: 400 });
+    if (body.prefixCode !== undefined && !isValidCategoryPrefix(nextPrefixCode)) return NextResponse.json({ error: "Prefix code must contain 3 or 4 uppercase letters or numbers." }, { status: 400 });
     const prefixConflict = await db.category.findFirst({
       where: { prefixCode: nextPrefixCode, category_id: { not: category_id } },
       select: { name: true },

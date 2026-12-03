@@ -12,5 +12,5 @@ export function suggestCategoryPrefix(name: string) {
 }
 
 export function isValidCategoryPrefix(value: string) {
-  return /^[A-Z0-9]{1,10}$/.test(value);
+  return /^[A-Z0-9]{3,4}$/.test(value);
 }

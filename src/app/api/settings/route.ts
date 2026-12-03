@@ -33,6 +33,12 @@ export async function PUT(req: NextRequest) {
     // These legacy values remain readable for existing POS/Delivery calculations,
     // but are managed outside Settings and must not be overwritten here.
     const entries = providedEntries.filter(([key]) => !["bulk_discount_threshold", "bulk_discount_rate", "senior_discount_rate"].includes(key));
+    if (entries.some(([key, value]) => key === "vat_rate" && (!Number.isFinite(Number(value)) || Number(value) < 0 || Number(value) > 100))) {
+      return NextResponse.json({ error: "VAT rate must be between 0 and 100%." }, { status: 400 });
+    }
+    if (entries.some(([key, value]) => key === "cylinder_exchange_fee" && (!Number.isFinite(Number(value)) || Number(value) < 0))) {
+      return NextResponse.json({ error: "Cylinder exchange fee must be a non-negative number." }, { status: 400 });
+    }
     if (entries.some(([key, value]) => key === "delivery_fee_per_unit" && (!Number.isFinite(Number(value)) || Number(value) < 0))) {
       return NextResponse.json({ error: "Delivery fee must be a non-negative number." }, { status: 400 });
     }

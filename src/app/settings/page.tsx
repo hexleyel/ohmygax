@@ -374,51 +374,6 @@ function SettingsPageInner() {
         ) : null}
 
         {isAdmin ? (
-        <div className="rounded-2xl border border-[#e2e8f0] bg-[#ffffff] p-5 lg:col-span-2">
-            <div className="grid gap-4 md:grid-cols-[1fr_260px]">
-              <div>
-                <p className="mb-4 text-sm font-semibold uppercase tracking-wide text-slate-600">
-                  Transaction &amp; Tax Settings
-                </p>
-                <div className="grid gap-3 md:grid-cols-2">
-                  <SettingField
-                    label="VAT Rate (%)"
-                    value={settingsDraft.vat_rate}
-                    onChange={(v) => setSettingsDraft({ ...settingsDraft, vat_rate: v })}
-                  />
-                  <SettingField
-                    label="Cylinder Exchange Fee (₱)"
-                    value={settingsDraft.cylinder_exchange_fee}
-                    onChange={(v) => setSettingsDraft({ ...settingsDraft, cylinder_exchange_fee: v })}
-                    currency
-                  />
-                  <SettingField
-                    label="Delivery Fee (₱ per LPG unit)"
-                    value={settingsDraft.delivery_fee_per_unit}
-                    onChange={(v) => setSettingsDraft({ ...settingsDraft, delivery_fee_per_unit: v })}
-                    currency
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={handleSaveSettings}
-                  className="mt-4 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700"
-                >
-                  Save Settings
-                </button>
-                {settingsSaveError ? <p role="alert" className="mt-2 text-sm text-red-600">{settingsSaveError}</p> : null}
-              </div>
-              <div className="rounded-lg border border-dashed border-[#e2e8f0] p-3 text-xs text-slate-500">
-                <p className="mb-2 font-semibold uppercase text-slate-600">Current Values</p>
-                <p>CURRENT VAT · {settings.vat_rate}%</p>
-                <p>CYLINDER EXCHANGE FEE · ₱{settings.cylinder_exchange_fee}</p>
-                <p>DELIVERY FEE · ₱{settings.delivery_fee_per_unit} per LPG unit</p>
-              </div>
-            </div>
-          </div>
-        ) : null}
-
-        {isAdmin ? (
           <div className="rounded-2xl border border-[#e2e8f0] bg-white p-5 lg:col-span-2">
             <p className="text-sm font-semibold uppercase tracking-wide text-slate-600">POS Void Authorization</p>
             <p className="mt-2 text-sm text-slate-500">Set a 6-digit administrator PIN. Cashiers must enter it before removing a cart item. {voidPinConfigured ? "A PIN is currently configured." : "No PIN is configured yet."}</p>

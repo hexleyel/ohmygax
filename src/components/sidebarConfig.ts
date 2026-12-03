@@ -83,6 +83,7 @@ export const SIDEBAR_NAV: SidebarItem[] = [
       { type: "link", label: "Rack Maintenance", href: "/file-maintenance/rack-maintenance" },
       { type: "link", label: "User Management", href: "/file-maintenance/users" },
       { type: "link", label: "Price Management", href: "/price-management" },
+      { type: "link", label: "Fee Maintenance", href: "/file-maintenance/fees" },
     ],
   },
   {

@@ -12,6 +12,7 @@ import {
   updatePurchaseOrder,
 } from "@/utils/api-services/purchaseOrderService";
 import ConfirmDialog from "@/components/ConfirmDialog";
+import CurrencyInput from "@/components/CurrencyInput";
 import DatePicker from "@/components/DatePicker";
 import Pagination, { clampPage, pageSlice } from "@/components/Pagination";
 import {
@@ -242,6 +243,22 @@ function PurchaseOrdersPageView() {
     );
   }
 
+  useEffect(() => {
+    const lastLine = lines[lines.length - 1];
+    if (!lastLine?.product_id || !lastLine.category_code || !lastLine.variant_search.trim()) return;
+    const quantity = Number(lastLine.quantity);
+    const unitCost = Number(lastLine.unit_cost);
+    if (!Number.isInteger(quantity) || quantity < 1 || !lastLine.unit_cost.trim() || !Number.isFinite(unitCost) || unitCost < 0) return;
+    setLines((current) => {
+      const currentLast = current[current.length - 1];
+      if (currentLast !== lastLine || !currentLast?.product_id || !currentLast.category_code || !currentLast.variant_search.trim()) return current;
+      const currentQuantity = Number(currentLast.quantity);
+      const currentUnitCost = Number(currentLast.unit_cost);
+      if (!Number.isInteger(currentQuantity) || currentQuantity < 1 || !currentLast.unit_cost.trim() || !Number.isFinite(currentUnitCost) || currentUnitCost < 0) return current;
+      return [...current, { ...emptyLine }];
+    });
+  }, [lines]);
+
   function categoryName(code: string) {
     if (code.toLocaleLowerCase() === "cylinder") return "Cylinder";
     return categories.find((category) => category.code === code)?.name ?? code;
@@ -423,7 +440,8 @@ function PurchaseOrdersPageView() {
       setEstimatedDeliveryDate("");
       setSupplierFilterNotice("");
       setConfirmOpen(false);
-      load();
+      await load();
+      setShowForm(false);
     } catch (err) {
       console.error("CREATE_PURCHASE_ORDER_SUBMIT_ERROR:", err);
       setError(err instanceof Error ? err.message : String(err) || "Failed to create PO");
@@ -985,23 +1003,11 @@ function PurchaseOrdersPageView() {
                   <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-slate-500">
                     ₱
                   </span>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.01"
+                  <CurrencyInput
                     placeholder="0.00"
                     className="no-spinner w-full rounded-lg border border-[#e2e8f0] bg-white py-2 pl-7 pr-3 text-right tabular-nums font-semibold text-slate-900"
                     value={line.unit_cost}
-                    onChange={(e) =>
-                      updateLine(index, { unit_cost: e.target.value })
-                    }
-                    onBlur={(e) =>
-                      updateLine(index, {
-                        unit_cost: e.target.value
-                          ? Number(e.target.value).toFixed(2)
-                          : "",
-                      })
-                    }
+                    onChange={(value) => updateLine(index, { unit_cost: value })}
                   />
                 </div>
               </label>
@@ -1311,7 +1317,7 @@ function PurchaseOrdersPageView() {
                             {activeConfirmDropdown === uomKey && line.category_code && (confirmModalMode === "create" || canEditIssuedOrder) ? <div id={`confirm-options-${uomKey}`} role="listbox" className="absolute left-0 top-full z-50 mt-1 max-h-52 w-64 overflow-y-auto rounded-md border border-slate-200 bg-white py-1 shadow-xl">{matchingProducts.map((product) => <button key={product.product_id} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => selectConfirmationProduct(itemKey, product)} className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm hover:bg-blue-50"><span>{productVariantLabel(product)}</span><span className="text-xs text-slate-500">{product.sku}</span></button>)}</div> : null}
                           </div>
                         <span className="text-right tabular-nums"><input aria-label="Quantity" disabled={confirmModalMode === "view" && !canEditIssuedOrder} type="number" min="1" step="1" value={line.quantity} onChange={(event) => updateConfirmationLine(itemKey, { quantity: event.target.value })} className="no-print w-full rounded-md border border-slate-300 px-2 py-2 text-right tabular-nums" /><span className="print-only">{line.quantity}</span></span>
-                        <span className="text-right tabular-nums"><input aria-label="Unit Cost (₱)" disabled={confirmModalMode === "view" && !canEditIssuedOrder} type="number" min="0" step="0.01" value={line.unit_cost} onChange={(event) => updateConfirmationLine(itemKey, { unit_cost: event.target.value })} className="no-print w-full rounded-md border border-slate-300 px-2 py-2 text-right tabular-nums disabled:border-transparent disabled:bg-transparent" /><span className="print-only">{peso(unitPrice)}</span></span>
+                        <span className="text-right tabular-nums"><CurrencyInput aria-label="Unit Cost (₱)" disabled={confirmModalMode === "view" && !canEditIssuedOrder} value={line.unit_cost} onChange={(value) => updateConfirmationLine(itemKey, { unit_cost: value })} className="no-print w-full rounded-md border border-slate-300 px-2 py-2 text-right tabular-nums disabled:border-transparent disabled:bg-transparent" /><span className="print-only">{peso(unitPrice)}</span></span>
                         <span className="text-right font-medium tabular-nums">{peso((Number.isFinite(quantity) ? quantity : 0) * (Number.isFinite(unitPrice) ? unitPrice : 0))}</span>
                         <button type="button" aria-label="Remove item" title="Remove item" disabled={confirmLines.length <= 1 || (confirmModalMode === "view" && !canEditIssuedOrder)} onClick={() => requestConfirmationLineRemoval(itemKey)} className="no-print mx-auto flex h-8 w-8 items-center justify-center rounded-md border border-slate-300 text-slate-600 hover:border-red-400 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40">×</button>
                       </div>

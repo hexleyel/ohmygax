@@ -44,11 +44,13 @@ export function validateMarginPricing(
 export function calculateMarginPct(
   basePrice: number,
   sellingPrice: number,
+  vatRate = 0,
 ): number | null {
   const base = Number(basePrice);
   const selling = Number(sellingPrice);
-  if (!Number.isFinite(base) || !Number.isFinite(selling) || base <= 0) return null;
-  return Number((((selling - base) / base) * 100).toFixed(2));
+  const vat = Number(vatRate);
+  if (!Number.isFinite(base) || !Number.isFinite(selling) || !Number.isFinite(vat) || base <= 0) return null;
+  return Number((((selling / (1 + vat / 100) - base) / base) * 100).toFixed(2));
 }
 
 export type CartLine = {

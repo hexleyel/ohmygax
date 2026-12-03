@@ -56,21 +56,22 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
 
     const base_price =
       body.base_price !== undefined ? Number(body.base_price) : Number(existing.base_price);
-    const existingMargin = calculateMarginPct(Number(existing.base_price), Number(existing.selling_price))
-      ?? Number(existing.margin_pct);
+    const storedMargin = Number(existing.margin_pct);
+    const vatSetting = body.base_price !== undefined || body.selling_price !== undefined || body.margin_pct !== undefined
+      ? await db.settings.findUnique({ where: { key: "vat_rate" }, select: { value: true } })
+      : null;
+    const vatRate = Number(vatSetting?.value ?? 12);
     const margin_pct = body.margin_pct !== undefined
       ? Number(body.margin_pct)
       : body.selling_price !== undefined
-        ? calculateMarginPct(base_price, Number(body.selling_price)) ?? 0
-        : body.base_price !== undefined
-          ? existingMargin
-          : Number(existing.margin_pct);
+        ? calculateMarginPct(base_price, Number(body.selling_price), vatRate) ?? 0
+        : storedMargin;
     const selling_price = body.margin_pct !== undefined
-      ? calculateSellingPrice(base_price, margin_pct)
+      ? calculateSellingPrice(base_price, margin_pct, vatRate)
       : body.selling_price !== undefined
         ? Number(body.selling_price)
         : body.base_price !== undefined
-          ? calculateSellingPrice(base_price, existingMargin)
+          ? calculateSellingPrice(base_price, storedMargin, vatRate)
           : Number(existing.selling_price);
     const changingPricing = body.base_price !== undefined || body.selling_price !== undefined || body.margin_pct !== undefined;
     if (!Number.isFinite(base_price) || base_price < 0 || !Number.isFinite(margin_pct) || !Number.isFinite(selling_price) || selling_price < 0) {

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import CurrencyInput from "@/components/CurrencyInput";
 import { listProducts } from "@/utils/api-services/productService";
 import { getSettings } from "@/utils/api-services/settingsService";
 import { checkout, recordVoidedItem } from "@/utils/api-services/posService";
@@ -49,6 +50,7 @@ type ProductTile =
   | { kind: "family"; key: "lpg" | "accessory"; variants: Product[] }
   | { kind: "product"; key: number; product: Product };
 type CatalogDiscount = { discount_id: number; code: string; name: string; type: "PERCENTAGE" | "FIXED"; value: number; threshold_units: number | null; status: string };
+type CustomFee = { fee_id: number; name: string; amount: number | string; unit_type: "flat" | "per_lpg_unit" };
 
 const QUICK_AMOUNTS = [50, 100, 200, 500, 1000];
 
@@ -69,6 +71,7 @@ export default function PosPage() {
   const [gcashMobile, setGcashMobile] = useState("");
   const [gcashRef, setGcashRef] = useState("");
   const [settings, setSettings] = useState<Record<string, string>>({ vat_rate: "12" });
+  const [customFees, setCustomFees] = useState<CustomFee[]>([]);
   const [receipt, setReceipt] = useState<any>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   // Checkout requires an open shift, so surface that before a cart is built.
@@ -93,6 +96,7 @@ export default function PosPage() {
   useEffect(() => {
     listProducts().then(setProducts);
     getSettings().then(setSettings);
+    fetch("/api/fees").then((response) => response.json()).then((rows) => { if (Array.isArray(rows)) setCustomFees(rows); }).catch(() => {});
     fetch("/api/discounts").then((response) => response.json()).then((rows) => { if (Array.isArray(rows)) setDiscounts(rows); }).catch(() => {});
     getCashSessionStatus()
       .then((d) => {
@@ -195,9 +199,8 @@ export default function PosPage() {
 
   // Reuses the exact same math the server uses at checkout, so the preview
   // shown here can never drift from what actually gets charged.
-  const totals = useMemo(
-    () =>
-      calculateCartTotals(
+  const totals = useMemo(() => {
+      const calculated = calculateCartTotals(
         cartLines.map((l) => ({
           quantity: l.quantity,
           unitPrice: l.unitPrice,
@@ -206,11 +209,16 @@ export default function PosPage() {
         })),
         {
           vatRate,
-          cylinderFee: Number(settings.cylinder_exchange_fee || 0),
+          cylinderFee: settings.cylinder_exchange_fee_archived === "true" ? 0 : Number(settings.cylinder_exchange_fee || 0),
           catalogDiscounts: selectedDiscounts.map((discount) => ({ ...discount, value: Number(discount.value) })),
         },
-      ),
-    [cartLines, settings, selectedDiscounts, vatRate],
+      );
+      const lpgUnits = cartLines.reduce((sum, line) => sum + (isCylinderProduct({ category: line.product.category, sku: line.product.sku, name: line.product.name }) ? line.quantity : 0), 0);
+      const appliedFees = customFees.map((fee) => ({ ...fee, amount: Number((Number(fee.amount) * (fee.unit_type === "per_lpg_unit" ? lpgUnits : 1)).toFixed(2)) }));
+      const extra = appliedFees.reduce((sum, fee) => sum + Number(fee.amount), 0);
+      return { ...calculated, customFees: appliedFees, total: Number((calculated.total + extra).toFixed(2)) };
+    },
+    [cartLines, settings, selectedDiscounts, vatRate, customFees],
   );
 
   const cashReceived = Number(cashInput || 0);
@@ -623,6 +631,7 @@ export default function PosPage() {
               <div className="flex justify-between text-slate-500"><span>Subtotal</span><span>{peso(totals.subtotal)}</span></div>
               {totals.appliedDiscounts.map((discount) => <div key={discount.discount_id} className="flex justify-between text-slate-500"><span>{discount.name}</span><span>-{peso(discount.amount)}</span></div>)}
               {totals.cylinderFee > 0 ? <div className="flex justify-between text-slate-500"><span>Cylinder Deposit Fee</span><span>{peso(totals.cylinderFee)}</span></div> : null}
+              {totals.customFees.map((fee) => fee.amount > 0 ? <div key={fee.fee_id} className="flex justify-between text-slate-500"><span>{fee.name}</span><span>{peso(fee.amount)}</span></div> : null)}
               <div className="flex justify-between text-slate-500"><span>VAT ({vatRate}%)</span><span>{peso(totals.vatAmount)}</span></div>
               <div className="flex justify-between pt-1 text-lg font-bold text-slate-900"><span>Total Due</span><span>{peso(totals.total)}</span></div>
             </div>
@@ -743,20 +752,11 @@ export default function PosPage() {
                 <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm font-semibold text-slate-500">
                   ₱
                 </span>
-                <input
-                  type="number"
-                  min={0}
-                  step="0.01"
-                  inputMode="decimal"
+                <CurrencyInput
                   placeholder="0.00"
                   value={cashInput}
                   disabled={shiftOpen !== true || Boolean(dailyLock)}
-                  onChange={(e) => setCashInput(e.target.value)}
-                  onBlur={(e) =>
-                    setCashInput(
-                      e.target.value ? Number(e.target.value).toFixed(2) : "",
-                    )
-                  }
+                  onChange={setCashInput}
                   className="no-spinner h-12 w-full rounded-lg border border-[#e2e8f0] bg-[#f1f5f9] pl-8 pr-4 text-right text-base tabular-nums text-slate-900"
                 />
               </div>
@@ -829,7 +829,7 @@ export default function PosPage() {
                 <p className="mt-4 text-sm text-slate-600">Catalog unit price: {peso(overrideRequest.product.selling_price)}. Enter the price to apply to this order item.</p>
                 <label className="mt-4 block text-sm font-semibold text-slate-700">
                   Unit price
-                  <input type="number" min="0.01" step="0.01" inputMode="decimal" autoFocus value={overrideRequest.unitPrice} onChange={(event) => setOverrideRequest((current) => current ? { ...current, unitPrice: event.target.value } : current)} className="mt-1 h-12 w-full rounded-lg border border-slate-300 px-3 text-right text-lg tabular-nums" />
+                  <CurrencyInput aria-label="Override unit price" autoFocus value={overrideRequest.unitPrice} onChange={(value) => setOverrideRequest((current) => current ? { ...current, unitPrice: value } : current)} className="mt-1 h-12 w-full rounded-lg border border-slate-300 px-3 text-right text-lg tabular-nums" />
                 </label>
               </>
             )}
@@ -1026,6 +1026,7 @@ export default function PosPage() {
                 <span className="tabular-nums">{peso(totals.cylinderFee)}</span>
               </div>
             ) : null}
+            {totals.customFees.map((fee) => fee.amount > 0 ? <div key={fee.fee_id} className="flex justify-between"><span>{fee.name}</span><span className="tabular-nums">{peso(fee.amount)}</span></div> : null)}
             <div className="flex justify-between">
               <span>VAT Breakdown ({vatRate}%)</span>
               <span className="tabular-nums">{peso(totals.vatAmount)}</span>
@@ -1146,6 +1147,7 @@ export default function PosPage() {
               <ReceiptRow label="Subtotal" value={amount(receipt.totals.subtotal)} />
               {receipt.totals.appliedDiscounts?.map((discount: { discount_id: number; name: string; amount: number }) => <ReceiptRow key={discount.discount_id} label={discount.name} value={`-${amount(discount.amount)}`} />)}
               {receipt.totals.cylinderFee > 0 ? <ReceiptRow label="Cylinder Deposit Fee" value={amount(receipt.totals.cylinderFee)} /> : null}
+              {receipt.totals.customFees?.map((fee: { fee_id: number; name: string; amount: number }) => fee.amount > 0 ? <ReceiptRow key={fee.fee_id} label={fee.name} value={amount(fee.amount)} /> : null)}
               <ReceiptRow label={`VAT Breakdown (${receipt.vatRate ?? vatRate}%)`} value={amount(receipt.totals.vatAmount)} />
 
               <Rule />

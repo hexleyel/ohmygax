@@ -73,12 +73,13 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: "Only pending delivery orders can be edited." }, { status: 409 });
     }
 
-    const [customer, products, settings, cylinderCodes, discounts] = await Promise.all([
+    const [customer, products, settings, cylinderCodes, discounts, activeFees] = await Promise.all([
       db.customer.findUnique({ where: { customer_id: customerId } }),
       db.product.findMany({ where: { product_id: { in: items.map((item) => item.product_id) } } }),
       loadSettings(),
       cylinderCategoryCodes(),
       discountIds.length ? db.discount.findMany({ where: { discount_id: { in: discountIds }, status: "ACTIVE" } }) : Promise.resolve([]),
+      db.fee.findMany({ where: { status: "active" } }),
     ]);
     if (discounts.length !== discountIds.length) return NextResponse.json({ error: "A selected discount is no longer active. Refresh the discount list and try again." }, { status: 400 });
     if (!customer) return NextResponse.json({ error: "Customer not found." }, { status: 404 });
@@ -124,8 +125,11 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
     const cylinderFees = Number(lineData.reduce((sum, item) => sum + item.cylinder_fee, 0).toFixed(2));
     const deliveryFeeRate = Number.isFinite(settings.deliveryFeePerUnit) ? settings.deliveryFeePerUnit : 15;
     const deliveryFees = Number(lineData.reduce((sum, item) => sum + (isCylinderProduct(productMap.get(item.product_id), cylinderCodes) ? item.quantity * deliveryFeeRate : 0), 0).toFixed(2));
+    const lpgUnits = lineData.reduce((sum, item) => sum + (isCylinderProduct(productMap.get(item.product_id), cylinderCodes) ? item.quantity : 0), 0);
+    const feeSnapshots = activeFees.map((fee) => ({ fee_id: fee.fee_id, name: fee.name, amount: Number((Number(fee.amount) * (fee.unit_type === "per_lpg_unit" ? lpgUnits : 1)).toFixed(2)), unit_type: fee.unit_type }));
+    const customFeeTotal = Number(feeSnapshots.reduce((sum, fee) => sum + fee.amount, 0).toFixed(2));
     const vatAmount = cartTotals.vatAmount;
-    const total_amount = Number((subtotal + cylinderFees + deliveryFees - discountAmount).toFixed(2));
+    const total_amount = Number((subtotal + cylinderFees + deliveryFees + customFeeTotal - discountAmount).toFixed(2));
     if (![subtotal, discountAmount, cylinderFees, deliveryFees, vatAmount, total_amount].every(Number.isFinite)) {
       return NextResponse.json({ error: "Could not calculate a valid delivery total." }, { status: 400 });
     }
@@ -135,10 +139,12 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
         data: { customer_id: customerId, address, eta: deliveryDate, notes: notes || null, total_amount, delivery_fee: deliveryFees, discount_amount: discountAmount, payment_method: paymentMethod, gcash_mobile: gcashMobile, gcash_reference: gcashReference },
       });
       await tx.deliveryItem.deleteMany({ where: { delivery_id: deliveryId } });
+      await tx.deliveryFee.deleteMany({ where: { delivery_id: deliveryId } });
       await tx.deliveryDiscount.deleteMany({ where: { delivery_id: deliveryId } });
       await tx.deliveryItem.createMany({
         data: lineData.map((item) => ({ delivery_id: deliveryId, product_id: item.product_id, quantity: item.quantity, without_cylinder_qty: item.without_cylinder_qty, cylinder_fee: item.cylinder_fee })),
       });
+      if (feeSnapshots.length) await tx.deliveryFee.createMany({ data: feeSnapshots.map((fee) => ({ delivery_id: deliveryId, ...fee })) });
       if (orderedDiscounts.length) {
         await tx.deliveryDiscount.createMany({
           data: orderedDiscounts.map((discount, index) => ({
@@ -155,7 +161,7 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
       }
       const result = await tx.delivery.findUniqueOrThrow({
         where: { delivery_id: deliveryId },
-        include: { customer: true, items: { include: { product: true } }, appliedDiscounts: { orderBy: { sequence: "asc" } } },
+        include: { customer: true, items: { include: { product: true } }, appliedDiscounts: { orderBy: { sequence: "asc" } }, customFees: true },
       });
       await writeAuditLog(tx, {
         user: session,

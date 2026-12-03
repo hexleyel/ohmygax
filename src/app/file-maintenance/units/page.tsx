@@ -83,6 +83,14 @@ function UnitsPageView() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (!name.trim() || !code.trim()) {
+      setError(!name.trim() ? "Unit name is required." : "Short code is required.");
+      return;
+    }
+    if (!/^[A-Z0-9]{3,4}$/.test(code.trim().toUpperCase())) {
+      setError("Short code must contain 3 or 4 letters or numbers.");
+      return;
+    }
     setError("");
     setSaveConfirmOpen(true);
   }
@@ -195,28 +203,21 @@ function UnitsPageView() {
 
           <div className="grid gap-4 md:grid-cols-2">
             <label className="flex flex-col gap-1">
-              <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                Short Code
-              </span>
+              <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Unit Name</span>
+              <input required autoFocus={Boolean(editingId)} placeholder="Pieces" className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-slate-900" value={name} onChange={(e) => setName(e.target.value)} />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Short Code</span>
               <input
+                required
+                minLength={3}
+                maxLength={4}
+                pattern="[A-Za-z0-9]{3,4}"
                 autoFocus={!editingId}
                 placeholder="PCS"
                 className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-slate-900"
                 value={code}
-                onChange={(e) => setCode(e.target.value.toUpperCase())}
-              />
-            </label>
-
-            <label className="flex flex-col gap-1">
-              <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                Unit Name
-              </span>
-              <input
-                autoFocus={Boolean(editingId)}
-                placeholder="Pieces"
-                className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-slate-900"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => setCode(e.target.value.replace(/[^a-z0-9]/gi, "").slice(0, 4).toUpperCase())}
               />
             </label>
           </div>
@@ -251,8 +252,8 @@ function UnitsPageView() {
         <table className="min-w-full text-left text-sm">
           <thead className="bg-[#f1f5f9] text-slate-500">
             <tr>
-              <th className="px-4 py-3">Code</th>
-              <th className="px-4 py-3">Name</th>
+              <th className="px-4 py-3">Unit Name</th>
+              <th className="px-4 py-3">Short Code</th>
               <th className="px-4 py-3">Products</th>
               <th className="px-4 py-3">Actions</th>
             </tr>
@@ -273,8 +274,8 @@ function UnitsPageView() {
             ) : (
               uoms.map((uom) => (
                 <tr key={uom.uom_id} className="border-t border-[#e2e8f0]">
-                  <td className="px-4 py-3 text-slate-900">{uom.code.toUpperCase()}</td>
                   <td className="px-4 py-3">{uom.name}</td>
+                  <td className="px-4 py-3 text-slate-900">{uom.code.toUpperCase()}</td>
                   <td className="px-4 py-3 tabular-nums">{uom.product_count}</td>
                   <td className="px-4 py-3">
                     <div className="flex gap-2">
@@ -309,7 +310,7 @@ function UnitsPageView() {
       <ConfirmDialog
         open={saveConfirmOpen}
         title={editingId ? "Update Unit?" : "Save Unit?"}
-        message="Are you sure you want to save this unit?"
+        message={<p>{editingId ? "Update" : "Create"} unit <strong>{code.trim().toUpperCase() || "(no code)"}</strong>{name.trim() ? <> named <strong>{name.trim()}</strong></> : null}?</p>}
         confirmLabel={editingId ? "Update Unit" : "Save Unit"}
         cancelLabel="Go back"
         busy={busy}
@@ -341,10 +342,10 @@ function UnitsPageView() {
             {error && !archiveTarget && !restoreTarget ? <p role="alert" className="mt-4 text-sm text-red-600">{error}</p> : null}
             <div className="mt-4 overflow-x-auto rounded-xl border border-slate-200">
               <table className="min-w-full text-left text-sm">
-                <thead className="bg-slate-50 text-slate-500"><tr><th className="px-4 py-3">Code</th><th className="px-4 py-3">Name</th><th className="px-4 py-3">Products</th><th className="px-4 py-3">Actions</th></tr></thead>
+                <thead className="bg-slate-50 text-slate-500"><tr><th className="px-4 py-3">Unit Name</th><th className="px-4 py-3">Short Code</th><th className="px-4 py-3">Products</th><th className="px-4 py-3">Actions</th></tr></thead>
                 <tbody>
                   {archiveLoading ? <tr><td colSpan={4} className="px-4 py-6 text-center text-slate-500">Loading archive…</td></tr> : archivedUoms.length === 0 ? <tr><td colSpan={4} className="px-4 py-6 text-center text-slate-500">No archived units.</td></tr> : archivedUoms.map((uom) => (
-                    <tr key={uom.uom_id} className="border-t border-slate-100"><td className="px-4 py-3">{uom.code.toUpperCase()}</td><td className="px-4 py-3">{uom.name}</td><td className="px-4 py-3 tabular-nums">{uom.product_count}</td><td className="px-4 py-3"><button type="button" disabled={busy} onClick={() => { setError(""); setRestoreTarget(uom); }} className="rounded-md border border-emerald-200 px-3 py-1.5 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50">Restore</button></td></tr>
+                    <tr key={uom.uom_id} className="border-t border-slate-100"><td className="px-4 py-3">{uom.name}</td><td className="px-4 py-3">{uom.code.toUpperCase()}</td><td className="px-4 py-3 tabular-nums">{uom.product_count}</td><td className="px-4 py-3"><button type="button" disabled={busy} onClick={() => { setError(""); setRestoreTarget(uom); }} className="rounded-md border border-emerald-200 px-3 py-1.5 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50">Restore</button></td></tr>
                   ))}
                 </tbody>
               </table>

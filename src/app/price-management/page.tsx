@@ -1,9 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Link from "next/link";
+import CurrencyInput from "@/components/CurrencyInput";
 import { listProducts, updateProduct } from "@/utils/api-services/productService";
-import { getSettings } from "@/utils/api-services/settingsService";
+import { getSettings, updateSettings } from "@/utils/api-services/settingsService";
 import AdminOnly from "@/components/AdminOnly";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import DatePicker from "@/components/DatePicker";
@@ -15,6 +15,7 @@ type Product = {
   sku: string;
   name: string;
   base_price: number | string | null;
+  margin_pct: number | string | null;
   selling_price: number | string | null;
 };
 
@@ -44,6 +45,10 @@ function PriceManagementPageView() {
   const [drafts, setDrafts] = useState<Record<number, Draft>>({});
   const [error, setError] = useState("");
   const [currentVat, setCurrentVat] = useState("");
+  const [vatDraft, setVatDraft] = useState("");
+  const [savingVat, setSavingVat] = useState(false);
+  const [vatConfirmOpen, setVatConfirmOpen] = useState(false);
+  const [vatSuccess, setVatSuccess] = useState("");
   const [loading, setLoading] = useState(true);
   const [priceToSave, setPriceToSave] = useState<Product | null>(null);
   const [savingPrice, setSavingPrice] = useState(false);
@@ -69,9 +74,30 @@ function PriceManagementPageView() {
           }))
         : []);
       setCurrentVat(settings.vat_rate || "0");
+      setVatDraft(settings.vat_rate || "0");
     } finally {
       setLoading(false);
     }
+  }
+
+  function requestSaveVat() {
+    const rate = Number(vatDraft);
+    if (!Number.isFinite(rate) || rate < 0 || rate > 100) { setError("VAT rate must be between 0 and 100%."); return; }
+    setError(""); setVatSuccess(""); setVatConfirmOpen(true);
+  }
+
+  async function saveVat() {
+    const rate = Number(vatDraft);
+    setSavingVat(true);
+    try {
+      const settings = await updateSettings({ vat_rate: String(rate) });
+      setCurrentVat(String(settings.vat_rate ?? rate));
+      setVatDraft(String(settings.vat_rate ?? rate));
+      setVatConfirmOpen(false);
+      setVatSuccess(`VAT rate updated from ${currentVat}% to ${String(settings.vat_rate ?? rate)}%.`);
+      window.setTimeout(() => setVatSuccess(""), 5000);
+    } catch (err) { setError(err instanceof Error ? err.message : "Failed to save VAT rate."); setVatConfirmOpen(false); }
+    finally { setSavingVat(false); }
   }
 
   useEffect(() => {
@@ -109,7 +135,7 @@ function PriceManagementPageView() {
     return (
       drafts[product.product_id] ?? {
         base: base === null ? "" : String(base),
-        margin: String(pending ? 0 : calculateMarginPct(base, selling) ?? 0),
+        margin: String(Number(product.margin_pct) || 0),
         selling: pending || selling === null ? "" : selling.toFixed(2),
         pricingMode: "margin",
       }
@@ -121,7 +147,7 @@ function PriceManagementPageView() {
     const base = Number(draft.base);
     const amount = Number(selling);
     const margin = selling.trim() && Number.isFinite(base) && base > 0 && Number.isFinite(amount)
-      ? String(calculateMarginPct(base, amount) ?? 0)
+      ? String(calculateMarginPct(base, amount, Number(currentVat) || 0) ?? 0)
       : draft.margin;
     setDrafts((current) => ({ ...current, [product.product_id]: { ...draft, selling, margin, pricingMode: "selling" } }));
   }
@@ -131,7 +157,7 @@ function PriceManagementPageView() {
     const baseAmount = Number(base);
     const margin = Number(draft.margin);
     const selling = base.trim() && draft.margin.trim() && Number.isFinite(baseAmount) && Number.isFinite(margin)
-      ? calculateSellingPrice(baseAmount, margin).toFixed(2)
+      ? calculateSellingPrice(baseAmount, margin, Number(currentVat) || 0).toFixed(2)
       : draft.selling;
     setDrafts((current) => ({ ...current, [product.product_id]: { ...draft, base, selling, pricingMode: "margin" } }));
   }
@@ -141,7 +167,7 @@ function PriceManagementPageView() {
     const base = Number(draft.base);
     const marginAmount = Number(margin);
     const selling = draft.base.trim() && margin.trim() && Number.isFinite(base) && Number.isFinite(marginAmount)
-      ? calculateSellingPrice(base, marginAmount).toFixed(2)
+      ? calculateSellingPrice(base, marginAmount, Number(currentVat) || 0).toFixed(2)
       : draft.selling;
     setDrafts((current) => ({ ...current, [product.product_id]: { ...draft, margin, selling, pricingMode: "margin" } }));
   }
@@ -226,21 +252,17 @@ function PriceManagementPageView() {
 
       <div className="mb-4">
         <div className="flex min-h-12 items-center justify-between gap-4 rounded-xl border border-[#e2e8f0] bg-[#ffffff] px-4 py-2">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-3">
             <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
-              VAT Rate
+              VAT Rate (%)
             </p>
-            <span className="rounded-full bg-blue-50 px-2.5 py-1 text-sm font-semibold tabular-nums text-blue-700">
-              {currentVat}% VAT
-            </span>
+            <input aria-label="VAT Rate (%)" type="number" min="0" max="100" step="0.01" value={vatDraft} onChange={(event) => setVatDraft(event.target.value)} className="w-24 rounded-lg border border-slate-200 px-2 py-1.5 text-right tabular-nums" />
+            <span className="text-sm font-semibold text-blue-700">{currentVat}% currently applied</span>
           </div>
-          <Link
-            href="/settings"
-            className="shrink-0 rounded-lg border border-[#e2e8f0] px-3 py-1.5 text-sm font-semibold text-slate-600 transition hover:border-blue-600 hover:text-blue-700"
-          >
-            Open Settings
-          </Link>
+          <button type="button" disabled={savingVat || vatDraft === currentVat} onClick={requestSaveVat} className="shrink-0 rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50">Save VAT</button>
         </div>
+        <p className="mt-2 text-xs text-slate-500">The saved rate is shared with POS, Delivery, and future price calculations.</p>
+        {vatSuccess ? <p role="status" className="mt-2 rounded-lg bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-800">{vatSuccess}</p> : null}
       </div>
 
       {error ? (
@@ -282,13 +304,10 @@ function PriceManagementPageView() {
                     <td className="px-4 py-3">
                       <div className="relative w-28">
                         <span aria-hidden="true" className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-sm text-slate-500">₱</span>
-                        <input
-                          type="number"
-                          min="0"
-                          step="0.01"
+                        <CurrencyInput
                           aria-label={`Unit cost for ${product.name}`}
                           value={draft.base ?? ""}
-                          onChange={(event) => editBase(product, event.target.value)}
+                          onChange={(value) => editBase(product, value)}
                           className="no-spinner w-full rounded-lg border border-[#e2e8f0] bg-white py-1 pl-5 pr-2 text-right tabular-nums text-slate-900"
                         />
                       </div>
@@ -308,13 +327,11 @@ function PriceManagementPageView() {
                         <span className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-sm text-slate-500">
                           ₱
                         </span>
-                        <input
-                          type="number"
-                          step="0.01"
+                        <CurrencyInput
                           aria-label={`Selling price for ${product.name}`}
                           placeholder={pending ? "Pending" : "0.00"}
                           value={draft.selling ?? ""}
-                          onChange={(e) => editSelling(product, e.target.value)}
+                          onChange={(value) => editSelling(product, value)}
                           className="no-spinner w-full rounded-lg border border-[#e2e8f0] bg-white py-1 pl-5 pr-2 text-right tabular-nums font-semibold text-slate-900"
                         />
                       </div>
@@ -337,6 +354,16 @@ function PriceManagementPageView() {
           </tbody>
         </table>
       </div>
+      <ConfirmDialog
+        open={vatConfirmOpen}
+        title="Apply new VAT rate?"
+        message={<p>Save VAT rate from <strong>{currentVat}%</strong> to <strong>{Number(vatDraft)}%</strong>? The new rate will be used by POS, Delivery, and future price calculations.</p>}
+        confirmLabel="Apply VAT Rate"
+        cancelLabel="Keep Current Rate"
+        busy={savingVat}
+        onConfirm={saveVat}
+        onCancel={() => setVatConfirmOpen(false)}
+      />
       <ConfirmDialog
         open={Boolean(priceToSave)}
         title="Save price changes?"

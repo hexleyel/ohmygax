@@ -215,7 +215,7 @@ function SuppliersPageView() {
       <ConfirmDialog
         open={saveConfirmOpen}
         title={editingId ? "Update Supplier?" : "Save Supplier?"}
-        message={editingId ? "Are you sure you want to update this supplier?" : "Are you sure you want to save this supplier?"}
+        message={<div><p>{editingId ? "Update" : "Create"} supplier <strong>{form.name.trim() || "(unnamed)"}</strong>?</p><p className="mt-1 text-xs">Contact: {form.contact_person.trim() || "Not set"} · Phone: {form.phone.trim() || "Not set"} · {selectedProducts.length} supplied products</p></div>}
         confirmLabel={editingId ? "Update" : "Save Supplier"}
         cancelLabel="Go back"
         busy={saveBusy}

@@ -465,7 +465,7 @@ function ProductsPageView() {
       <ConfirmDialog
         open={saveConfirmOpen}
         title={editingId ? "Update Product?" : "Save Product?"}
-        message="Are you sure you want to save this product?"
+        message={<p>{editingId ? "Update" : "Create"} product <strong>{form.name.trim() || "(unnamed)"}</strong>{form.category ? <> in category <strong>{form.category}</strong></> : null}?</p>}
         confirmLabel={editingId ? "Update" : "Yes"}
         cancelLabel="Go back"
         busy={busy}

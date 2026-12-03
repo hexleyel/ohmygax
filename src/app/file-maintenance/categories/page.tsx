@@ -95,6 +95,10 @@ function CategoriesPageView() {
       setError(!name.trim() ? "Category name is required." : "Prefix code is required.");
       return;
     }
+    if (!/^[a-z0-9]{3,4}$/i.test(prefixCode.trim())) {
+      setError("Prefix code must contain 3 or 4 letters or numbers.");
+      return;
+    }
     setError("");
     setSaveConfirmOpen(true);
   }
@@ -209,7 +213,7 @@ function CategoriesPageView() {
             </label>
             <label className="flex flex-col gap-1">
               <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Prefix Code</span>
-              <input required maxLength={10} placeholder="e.g., CYL" className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 uppercase text-slate-900" value={prefixCode ?? ""} onChange={(event) => { setPrefixManuallyEdited(true); setPrefixCode(event.target.value.replace(/[^a-z0-9]/gi, "").slice(0, 10).toUpperCase()); }} />
+              <input required minLength={3} maxLength={4} pattern="[A-Za-z0-9]{3,4}" placeholder="e.g., CYL" className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 uppercase text-slate-900" value={prefixCode ?? ""} onChange={(event) => { setPrefixManuallyEdited(true); setPrefixCode(event.target.value.replace(/[^a-z0-9]/gi, "").slice(0, 4).toUpperCase()); }} />
             </label>
           </div>
           {error ? <p role="alert" className="mt-3 text-sm text-red-600">{error}</p> : null}
@@ -264,7 +268,7 @@ function CategoriesPageView() {
       <ConfirmDialog
         open={saveConfirmOpen}
         title={editingId ? "Update Category?" : "Save Category?"}
-        message={`Are you sure you want to ${editingId ? "update" : "save"} this category?`}
+        message={<p>{editingId ? "Update" : "Create"} category <strong>{name.trim() || "(unnamed)"}</strong>{prefixCode.trim() ? <> with prefix <strong>{prefixCode.trim()}</strong></> : null}?</p>}
         confirmLabel={editingId ? "Update Category" : "Save Category"}
         cancelLabel="Go back"
         busy={busy}

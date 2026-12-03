@@ -102,6 +102,8 @@ export default function XZReportsPage() {
     setError("");
     try {
       setSummary(await generateXReport());
+      const cashierName = user?.full_name?.trim() || user?.username?.trim() || "";
+      setCashierSignature(cashierName);
       setConfirmXOpen(false);
       await refreshSummary();
     } catch (err) {
@@ -184,7 +186,7 @@ export default function XZReportsPage() {
               {xReportGenerated ? (
                 <div className="mt-6 border-t border-slate-200 pt-4">
                   <div className="no-print mb-4 flex flex-wrap items-end gap-3">
-                    <label className="min-w-56 flex-1 text-xs font-semibold text-slate-600">Cashier Signature (type full name)
+                    <label className="min-w-56 flex-1 text-xs font-semibold text-slate-600">Cashier Signature (full name)
                       <input value={cashierSignature} onChange={(event) => setCashierSignature(event.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm font-normal" placeholder="Type your name to sign" />
                     </label>
                     <button type="button" disabled={!cashierSignature.trim()} onClick={printXReport} className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">Sign &amp; Print</button>

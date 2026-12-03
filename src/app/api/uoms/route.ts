@@ -45,6 +45,9 @@ export async function POST(req: NextRequest) {
         { status: 400 },
       );
     }
+    if (!/^[A-Z0-9]{3,4}$/.test(code.toUpperCase())) {
+      return NextResponse.json({ error: "Short code must contain 3 or 4 uppercase letters or numbers." }, { status: 400 });
+    }
 
     const clash = await db.uom.findUnique({ where: { code } });
     if (clash) {

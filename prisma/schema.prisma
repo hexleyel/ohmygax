@@ -65,6 +65,21 @@ model Category {
   @@map("categories")
 }
 
+model Fee {
+  fee_id      Int             @id @default(autoincrement())
+  name        String          @db.VarChar(120)
+  amount      Decimal         @db.Decimal(12, 2)
+  unit_type   String          @default("flat") @db.VarChar(30)
+  status      String          @default("active") @db.VarChar(20)
+  archived_at DateTime?
+  created_at  DateTime        @default(now())
+  transactionFees TransactionFee[]
+  deliveryFees    DeliveryFee[]
+
+  @@index([status, name])
+  @@map("fees")
+}
+
 model Uom {
   uom_id     Int      @id @default(autoincrement())
   code       String   @unique @db.VarChar(20)
@@ -284,6 +299,7 @@ model Delivery {
   transaction     Transaction?
   items           DeliveryItem[]
   appliedDiscounts DeliveryDiscount[]
+  customFees       DeliveryFee[]
 
   @@map("deliveries")
 }
@@ -357,6 +373,7 @@ model Transaction {
   discount_id        Int?
   discount           Discount?             @relation(fields: [discount_id], references: [discount_id], onDelete: SetNull)
   appliedDiscounts   TransactionDiscount[]
+  customFees         TransactionFee[]
   source_delivery_id Int?                  @unique
   sourceDelivery     Delivery?             @relation(fields: [source_delivery_id], references: [delivery_id])
   details            TransactionDetail[]
@@ -371,12 +388,41 @@ model TransactionDetail {
   quantity             Int         @default(0)
   price                Decimal     @default(0) @db.Decimal(12, 2)
   subtotal             Decimal     @default(0) @db.Decimal(12, 2)
+  unit_cost            Decimal     @default(0) @db.Decimal(12, 2)
   without_cylinder     Boolean     @default(false)
   without_cylinder_qty Int         @default(0)
   transaction          Transaction @relation(fields: [transaction_id], references: [transaction_id])
   product              Product     @relation(fields: [product_id], references: [product_id])
 
   @@map("transaction_details")
+}
+
+model TransactionFee {
+  id             Int         @id @default(autoincrement())
+  transaction_id Int
+  fee_id         Int?
+  name           String      @db.VarChar(120)
+  amount         Decimal     @db.Decimal(12, 2)
+  unit_type      String      @db.VarChar(30)
+  transaction    Transaction @relation(fields: [transaction_id], references: [transaction_id], onDelete: Cascade)
+  fee            Fee?        @relation(fields: [fee_id], references: [fee_id], onDelete: SetNull)
+
+  @@index([transaction_id])
+  @@map("transaction_fees")
+}
+
+model DeliveryFee {
+  id          Int      @id @default(autoincrement())
+  delivery_id Int
+  fee_id      Int?
+  name        String   @db.VarChar(120)
+  amount      Decimal  @db.Decimal(12, 2)
+  unit_type   String   @db.VarChar(30)
+  delivery    Delivery @relation(fields: [delivery_id], references: [delivery_id], onDelete: Cascade)
+  fee         Fee?     @relation(fields: [fee_id], references: [fee_id], onDelete: SetNull)
+
+  @@index([delivery_id])
+  @@map("delivery_fees")
 }
 
 model InventoryLog {

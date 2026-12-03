@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import CurrencyInput from "@/components/CurrencyInput";
 import { useRouter } from "next/navigation";
 import { useSession } from "@/context/SessionContext";
 import Link from "next/link";
@@ -291,16 +292,13 @@ export default function CashManagementPage() {
                   <span className="mb-2 block text-sm font-medium text-slate-600">Beginning Balance</span>
                   <div className="relative">
                     <span aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-500">₱</span>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
+                    <CurrencyInput
                       required
                       inputMode="decimal"
                       aria-label="Beginning Balance"
                       className="[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none w-full rounded-lg border border-[#e2e8f0] bg-slate-100 py-3 pl-8 pr-4 text-right text-lg tabular-nums outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
                       value={beginningBalanceInput}
-                      onChange={(event) => setBeginningBalanceInput(event.target.value)}
+                      onChange={setBeginningBalanceInput}
                     />
                   </div>
                 </label>

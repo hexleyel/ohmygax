@@ -24,6 +24,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     const existing = await db.discount.findUnique({ where: { discount_id: id } });
     if (!existing) return NextResponse.json({ error: "Discount not found." }, { status: 404 });
     const code = body.code === undefined ? existing.code : String(body.code).trim().toUpperCase();
+    if (code.length > 4) return NextResponse.json({ error: "Discount code must be 4 characters or fewer." }, { status: 400 });
     const name = body.name === undefined ? existing.name : String(body.name).trim();
     const type = body.type === undefined ? existing.type : String(body.type).trim().toUpperCase();
     const value = body.value === undefined ? Number(existing.value) : Number(body.value);

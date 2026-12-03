@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import CurrencyInput from "@/components/CurrencyInput";
 import { useSession } from "@/context/SessionContext";
 import { formatDateMDY, formatDateTimeMDY } from "@/lib/format";
 import {
@@ -560,7 +561,7 @@ function ReceiveOrdersPageView() {
                       }} />
                       {receiptErrors[line.id] ? <span role="alert" className="mt-1 block text-[10px] text-red-600">{receiptErrors[line.id]}</span> : null}
                     </td>
-                    <td className="px-2 py-2"><input type="number" min={0} step="0.01" aria-label={`Unit cost for ${line.product.name}`} value={draft?.unitCost ?? ""} onChange={(event) => updateReceiptUnitCost(line.id, event.target.value)} className="no-spinner w-full min-w-0 rounded-md border border-slate-300 bg-white px-2 py-2 text-right tabular-nums" /></td>
+                    <td className="px-2 py-2"><CurrencyInput aria-label={`Unit cost for ${line.product.name}`} value={draft?.unitCost ?? ""} onChange={(value) => updateReceiptUnitCost(line.id, value)} className="w-full min-w-0 rounded-md border border-slate-300 bg-white px-2 py-2 text-right tabular-nums" /></td>
                     <td className="whitespace-nowrap px-2 py-2 text-right text-xs font-semibold tabular-nums text-slate-800">{peso(expectedTotal)}</td>
                     <td className="px-2 py-2"><span role="status" aria-label={`Receipt status for ${line.product.name}: ${STATUS_LABELS[deriveReceiptStatus(remaining, Number(draft?.actualQty ?? 0))]}`} className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${deriveReceiptStatus(remaining, Number(draft?.actualQty ?? 0)) === "complete" ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800"}`}>{STATUS_LABELS[deriveReceiptStatus(remaining, Number(draft?.actualQty ?? 0))]}</span></td>
                     <td className="py-2 pl-2">

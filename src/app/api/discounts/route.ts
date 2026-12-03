@@ -24,6 +24,7 @@ export async function POST(req: NextRequest) {
     const session = requireAuth(req, "admin");
     const body = await req.json();
     const code = String(body.code ?? "").trim().toUpperCase();
+    if (code.length > 4) return NextResponse.json({ error: "Discount code must be 4 characters or fewer." }, { status: 400 });
     const name = String(body.name ?? "").trim();
     const type = String(body.type ?? "").trim().toUpperCase();
     const value = Number(body.value);

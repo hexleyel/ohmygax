@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import CurrencyInput from "@/components/CurrencyInput";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import { listCustomers } from "@/utils/api-services/customerService";
@@ -44,6 +45,7 @@ type Delivery = {
 };
 
 type CatalogDiscount = { discount_id: number; code: string; name: string; type: "PERCENTAGE" | "FIXED"; value: number; threshold_units: number | null; status: string };
+type AdditionalFee = { fee_id: number; name: string; amount: number | string; unit_type: "flat" | "per_lpg_unit" };
 type AppliedDeliveryDiscount = { discount_id: number | null; code: string; name: string; type: string; value: number | string; amount: number | string };
 
 type DeliveryLineInput = {
@@ -137,6 +139,7 @@ export default function DeliveryOrdersPage() {
   const [activeProductLine, setActiveProductLine] = useState<number | null>(null);
   const [activeVariantLine, setActiveVariantLine] = useState<number | null>(null);
   const [settings, setSettings] = useState<Record<string, string>>({ cylinder_exchange_fee: "150", delivery_fee_per_unit: "15" });
+  const [additionalFees, setAdditionalFees] = useState<AdditionalFee[]>([]);
   const [gcashMobile, setGcashMobile] = useState("");
   const [gcashReference, setGcashReference] = useState("");
   const [deliveryError, setDeliveryError] = useState("");
@@ -191,6 +194,7 @@ export default function DeliveryOrdersPage() {
   useEffect(() => {
     void load();
     getSettings().then(setSettings);
+    fetch("/api/fees").then((response) => response.json()).then((rows) => { if (Array.isArray(rows)) setAdditionalFees(rows); }).catch(() => {});
     const refreshShift = async () => {
       try {
         const response = await fetch("/api/cash-sessions", { cache: "no-store" });
@@ -206,9 +210,9 @@ export default function DeliveryOrdersPage() {
     return () => { window.clearInterval(timer); window.removeEventListener("focus", refreshShift); };
   }, []);
 
-  const configuredCylinderFee = Number(settings.cylinder_exchange_fee ?? 150);
+  const configuredCylinderFee = settings.cylinder_exchange_fee_archived === "true" ? 0 : Number(settings.cylinder_exchange_fee ?? 150);
   const cylinderFee = Number.isFinite(configuredCylinderFee) ? configuredCylinderFee : 150;
-  const deliveryFeePerUnit = Number(settings.delivery_fee_per_unit ?? 15);
+  const deliveryFeePerUnit = settings.delivery_fee_per_unit_archived === "true" ? 0 : Number(settings.delivery_fee_per_unit ?? 15);
   const configuredVatRate = Number(settings.vat_rate);
   const vatRate = Number.isFinite(configuredVatRate) ? configuredVatRate : 12;
 
@@ -221,6 +225,11 @@ export default function DeliveryOrdersPage() {
       const product = products.find((entry) => entry.product_id === line.product_id);
       return sum + (isCylinderProduct(product) ? line.quantity * deliveryFeePerUnit : 0);
     }, 0);
+  }
+
+  function additionalFeeFor(lines: DeliveryLineInput[]) {
+    const lpgUnits = lines.reduce((sum, line) => sum + (isCylinderProduct(products.find((product) => product.product_id === line.product_id)) ? line.quantity : 0), 0);
+    return additionalFees.reduce((sum, fee) => sum + Number(fee.amount) * (fee.unit_type === "per_lpg_unit" ? lpgUnits : 1), 0);
   }
 
   const activeDiscounts = discounts.filter((discount) => discount.status === "ACTIVE");
@@ -448,7 +457,8 @@ export default function DeliveryOrdersPage() {
   const editVatAmount = editCartTotals.vatAmount;
   const editDiscountAmount = editCartTotals.discountAmount;
   const editDeliveryFeeTotal = deliveryFeeFor(editItems);
-  const editTotal = editItemsSubtotal + editCylinderFeeTotal + editDeliveryFeeTotal - editDiscountAmount;
+  const editAdditionalFeeTotal = additionalFeeFor(editItems);
+  const editTotal = editItemsSubtotal + editCylinderFeeTotal + editDeliveryFeeTotal + editAdditionalFeeTotal - editDiscountAmount;
 
   const deliveryItemsSubtotal = items.reduce((sum, item) => {
     const product = products.find((p) => p.product_id === item.product_id);
@@ -462,7 +472,8 @@ export default function DeliveryOrdersPage() {
   const deliveryVatAmount = deliveryCartTotals.vatAmount;
   const deliveryDiscountAmount = deliveryCartTotals.discountAmount;
   const deliveryFeeTotal = deliveryFeeFor(items);
-  const deliveryTotal = deliveryItemsSubtotal + deliveryCylinderFeeTotal + deliveryFeeTotal - deliveryDiscountAmount;
+  const additionalFeeTotal = additionalFeeFor(items);
+  const deliveryTotal = deliveryItemsSubtotal + deliveryCylinderFeeTotal + deliveryFeeTotal + additionalFeeTotal - deliveryDiscountAmount;
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -908,6 +919,7 @@ export default function DeliveryOrdersPage() {
           </div>
           <div className="mb-2 flex justify-end gap-8 text-sm text-slate-500"><span>Items subtotal</span><span className="w-28 text-right tabular-nums">{formatPeso(deliveryItemsSubtotal)}</span></div>
           {deliveryFeeTotal > 0 ? <div className="mb-2 flex justify-end gap-8 text-sm text-slate-500"><span>Delivery fee ({formatPeso(deliveryFeePerUnit)} per LPG unit)</span><span className="w-28 text-right tabular-nums">{formatPeso(deliveryFeeTotal)}</span></div> : null}
+          {additionalFeeTotal > 0 ? additionalFees.map((fee) => { const units = items.reduce((sum, line) => sum + (isCylinderProduct(products.find((product) => product.product_id === line.product_id)) ? line.quantity : 0), 0); const amount = Number(fee.amount) * (fee.unit_type === "per_lpg_unit" ? units : 1); return amount > 0 ? <div key={fee.fee_id} className="mb-2 flex justify-end gap-8 text-sm text-slate-500"><span>{fee.name}</span><span className="w-28 text-right tabular-nums">{formatPeso(amount)}</span></div> : null; }) : null}
           {selectedDiscounts.map((discount) => {
             const applied = deliveryCartTotals.appliedDiscounts.find((line) => line.discount_id === discount.discount_id);
             return <div key={discount.discount_id} className="mb-2 flex justify-end gap-8 text-sm text-emerald-700"><span>{appliedDiscountLabel(discount)}</span><span className="w-28 text-right tabular-nums">-{formatPeso(applied?.amount ?? 0)}</span></div>;
@@ -1063,6 +1075,7 @@ export default function DeliveryOrdersPage() {
 
             <div className="mb-2 flex justify-end gap-8 text-sm text-slate-500"><span>Items subtotal</span><span className="w-28 text-right tabular-nums">{formatPeso(editItemsSubtotal)}</span></div>
             {editDeliveryFeeTotal > 0 ? <div className="mb-2 flex justify-end gap-8 text-sm text-slate-500"><span>Delivery fee ({formatPeso(deliveryFeePerUnit)} per LPG unit)</span><span className="w-28 text-right tabular-nums">{formatPeso(editDeliveryFeeTotal)}</span></div> : null}
+            {editAdditionalFeeTotal > 0 ? additionalFees.map((fee) => { const units = editItems.reduce((sum, line) => sum + (isCylinderProduct(products.find((product) => product.product_id === line.product_id)) ? line.quantity : 0), 0); const amount = Number(fee.amount) * (fee.unit_type === "per_lpg_unit" ? units : 1); return amount > 0 ? <div key={fee.fee_id} className="mb-2 flex justify-end gap-8 text-sm text-slate-500"><span>{fee.name}</span><span className="w-28 text-right tabular-nums">{formatPeso(amount)}</span></div> : null; }) : null}
             {editSelectedDiscounts.map((discount) => {
               const applied = editCartTotals.appliedDiscounts.find((line) => line.discount_id === discount.discount_id);
               return <div key={discount.discount_id} className="mb-2 flex justify-end gap-8 text-sm text-emerald-700"><span>{appliedDiscountLabel(discount)}</span><span className="w-28 text-right tabular-nums">-{formatPeso(applied?.amount ?? 0)}</span></div>;
@@ -1139,6 +1152,7 @@ export default function DeliveryOrdersPage() {
               <dl className="mt-3 space-y-2 text-sm">
                 <ReviewAmount label="Subtotal" value={deliveryItemsSubtotal} />
                 {deliveryFeeTotal > 0 ? <ReviewAmount label={`Delivery Fee (${formatPeso(deliveryFeePerUnit)} per LPG unit)`} value={deliveryFeeTotal} /> : null}
+                {additionalFees.map((fee) => { const units = items.reduce((sum, line) => sum + (isCylinderProduct(products.find((product) => product.product_id === line.product_id)) ? line.quantity : 0), 0); const amount = Number(fee.amount) * (fee.unit_type === "per_lpg_unit" ? units : 1); return amount > 0 ? <ReviewAmount key={fee.fee_id} label={fee.name} value={amount} /> : null; })}
                 {selectedDiscounts.map((discount) => {
                   const applied = deliveryCartTotals.appliedDiscounts.find((line) => line.discount_id === discount.discount_id);
                   return <ReviewAmount key={discount.discount_id} label={appliedDiscountLabel(discount)} value={-(applied?.amount ?? 0)} />;
@@ -1537,13 +1551,13 @@ export default function DeliveryOrdersPage() {
               </section>
               <div className="grid gap-4 sm:grid-cols-2">
                 <label className="block text-sm font-medium text-slate-700">Amount Received <span className="text-red-600">*</span>
-                  <div className={`mt-1 flex items-center rounded-lg border ${completionIsGcash ? "border-slate-200 bg-slate-100" : "border-slate-300 focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-100"}`}><span className="pl-3 text-slate-500">₱</span><input type="number" min="0" step="0.01" inputMode="decimal" value={amountReceived} readOnly={completionIsGcash} onChange={(event) => setAmountReceived(event.target.value)} className={`h-12 w-full rounded-lg border-0 bg-transparent px-3 text-base outline-none ${completionIsGcash ? "cursor-not-allowed text-slate-500" : ""}`} /></div>
+                  <div className={`mt-1 flex items-center rounded-lg border ${completionIsGcash ? "border-slate-200 bg-slate-100" : "border-slate-300 focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-100"}`}><span className="pl-3 text-slate-500">₱</span><CurrencyInput value={amountReceived} readOnly={completionIsGcash} onChange={setAmountReceived} className={`h-12 w-full rounded-lg border-0 bg-transparent px-3 text-base outline-none ${completionIsGcash ? "cursor-not-allowed text-slate-500" : ""}`} /></div>
                   <div className={`mt-2 flex justify-between rounded-lg px-3 py-2 text-sm font-semibold ${completionShort > 0 ? "bg-red-50 text-red-700" : "bg-emerald-50 text-emerald-700"}`}>
                     <span>{completionShort > 0 ? "Short by" : "Change"}</span>
                     <span className="tabular-nums">{formatPeso(completionShort > 0 ? completionShort : completionChange)}</span>
                   </div>
                 </label>
-                <label className="block text-sm font-medium text-slate-700">Expected Empty Cylinder Return{completionHasCylinders ? <span className="text-red-600"> *</span> : null}
+                <label className="block text-sm font-medium text-slate-700">Empty Cylinder Returned{completionHasCylinders ? <span className="text-red-600"> *</span> : null}
                   <input
                     type="number"
                     min="0"
@@ -1552,10 +1566,9 @@ export default function DeliveryOrdersPage() {
                     inputMode="numeric"
                     required={completionHasCylinders}
                     value={emptyCylindersReturned}
-                    readOnly
-                    disabled
+                    onChange={(event) => setEmptyCylindersReturned(event.target.value)}
                     aria-invalid={Boolean(completionReturnError)}
-                    className="mt-1 h-12 w-full rounded-lg border border-slate-300 bg-slate-100 px-3 text-base text-slate-500 disabled:cursor-not-allowed disabled:opacity-80"
+                    className="mt-1 h-12 w-full rounded-lg border border-slate-300 bg-white px-3 text-base text-slate-900"
                   />
                   {completionReturnError ? <span role="alert" className="mt-1 block text-xs font-medium text-red-600">{completionReturnError}</span> : null}
                 </label>

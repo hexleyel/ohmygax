@@ -23,12 +23,11 @@ export async function POST(req: NextRequest) {
     const session = requireAuth(req, "admin");
     const body = await req.json();
     const code = normalizeBinLocation(body.code);
-    const name = String(body.name ?? "").trim();
+    const name = String(body.name ?? body.code ?? "").trim();
     const zone = typeof body.zone === "string" ? body.zone.trim() || null : null;
     const capacity = body.capacity === "" || body.capacity == null ? null : Number(body.capacity);
     const locationType = String(body.location_type ?? "RACK").trim().toUpperCase();
     if (!code || code.length > 80 || !isBinLocation(code)) return NextResponse.json({ error: BIN_LOCATION_HINT }, { status: 400 });
-    if (!name) return NextResponse.json({ error: "Rack name is required." }, { status: 400 });
     if ((capacity !== null && !Number.isInteger(capacity)) || (capacity !== null && capacity < 1)) return NextResponse.json({ error: "Capacity must be a positive whole number." }, { status: 400 });
     if (locationType !== "RACK" && locationType !== "SHELF") return NextResponse.json({ error: "Location type must be RACK or SHELF." }, { status: 400 });
     const duplicate = await db.warehouseLocation.findUnique({ where: { code } });

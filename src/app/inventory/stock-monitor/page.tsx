@@ -21,6 +21,7 @@ type Product = {
   location: string | null;
   base_price: number;
   selling_price: number;
+  next_reserve_batch: { batch_id: number; reserve_qty: number; base_price: number; selling_price: number } | null;
 };
 
 function hasPendingMargin(p: Product) {
@@ -144,7 +145,10 @@ function StockMonitorPageView() {
                     </td>
                     <td className="px-4 py-3 tabular-nums">{p.min_stock}</td>
                     <td className="px-4 py-3 text-center font-normal tabular-nums">{oldStocks}</td>
-                    <td className="px-4 py-3 text-center font-normal tabular-nums">{newStocks}</td>
+                    <td className="px-4 py-3 text-center font-normal tabular-nums">
+                      <div>{newStocks}</div>
+                      {p.next_reserve_batch ? <div className="mt-1 whitespace-nowrap text-[10px] leading-4 text-slate-500">Next FIFO layer: {p.next_reserve_batch.reserve_qty} @ ₱{Number(p.next_reserve_batch.base_price).toFixed(2)}</div> : null}
+                    </td>
                     <td className="px-4 py-3">
                       <span
                         className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${STATUS_STYLES[status]}`}

@@ -15,7 +15,7 @@ export async function GET(req: NextRequest) {
   try {
     requireAuth(req);
     const deliveries = await db.delivery.findMany({
-      include: { customer: true, items: { include: { product: true } }, appliedDiscounts: { orderBy: { sequence: "asc" } } },
+      include: { customer: true, items: { include: { product: true } }, appliedDiscounts: { orderBy: { sequence: "asc" } }, customFees: true },
       orderBy: [{ created_at: "desc" }, { delivery_id: "desc" }],
     });
     return NextResponse.json(serialize(deliveries));
@@ -118,7 +118,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: rawMobile ? `That is not a valid Philippine mobile number. ${PH_MOBILE_HINT}` : "Enter the mobile number the GCash payment came from." }, { status: 400 });
     }
 
-    const [products, settings, cylinderCodes, customer, discounts] = await Promise.all([
+    const [products, settings, cylinderCodes, customer, discounts, activeFees] = await Promise.all([
       db.product.findMany({ where: { product_id: { in: items.map((item) => item.product_id) } } }),
       loadSettings(),
       cylinderCategoryCodes(),
@@ -126,6 +126,7 @@ export async function POST(req: NextRequest) {
         ? db.customer.findUnique({ where: { customer_id: customerId } })
         : db.customer.findFirst({ where: { name: requestedCustomerName } }),
       discountIds.length ? db.discount.findMany({ where: { discount_id: { in: discountIds }, status: "ACTIVE" } }) : Promise.resolve([]),
+      db.fee.findMany({ where: { status: "active" } }),
     ]);
     if (discounts.length !== discountIds.length) return NextResponse.json({ success: false, error: "A selected discount is no longer active. Refresh the discount list and try again." }, { status: 400 });
     if (!customer) return NextResponse.json({ success: false, error: "Customer not found." }, { status: 400 });
@@ -184,8 +185,11 @@ export async function POST(req: NextRequest) {
     const cylinderFees = Number(lineData.reduce((sum, line) => sum + line.cylinder_fee, 0).toFixed(2));
     const deliveryFeeRate = Number.isFinite(settings.deliveryFeePerUnit) ? settings.deliveryFeePerUnit : 15;
     const deliveryFees = Number(lineData.reduce((sum, line) => sum + (isCylinderProduct(productMap.get(line.product_id), cylinderCodes) ? line.quantity * deliveryFeeRate : 0), 0).toFixed(2));
+    const lpgUnits = lineData.reduce((sum, line) => sum + (isCylinderProduct(productMap.get(line.product_id), cylinderCodes) ? line.quantity : 0), 0);
+    const feeSnapshots = activeFees.map((fee) => ({ fee_id: fee.fee_id, name: fee.name, amount: Number((Number(fee.amount) * (fee.unit_type === "per_lpg_unit" ? lpgUnits : 1)).toFixed(2)), unit_type: fee.unit_type }));
+    const customFeeTotal = Number(feeSnapshots.reduce((sum, fee) => sum + fee.amount, 0).toFixed(2));
     const vatAmount = cartTotals.vatAmount;
-    const total_amount = Number((subtotal + cylinderFees + deliveryFees - discountAmount).toFixed(2));
+    const total_amount = Number((subtotal + cylinderFees + deliveryFees + customFeeTotal - discountAmount).toFixed(2));
     if (![subtotal, discountAmount, cylinderFees, deliveryFees, vatAmount, total_amount].every(Number.isFinite)) {
       return NextResponse.json({ success: false, error: "Could not calculate a valid delivery total." }, { status: 400 });
     }
@@ -230,6 +234,7 @@ export async function POST(req: NextRequest) {
               amount: cartTotals.appliedDiscounts[index]?.amount ?? 0,
             })),
           },
+          customFees: { create: feeSnapshots },
         },
         include: { customer: true, items: { include: { product: true } }, appliedDiscounts: { orderBy: { sequence: "asc" } } },
       });
