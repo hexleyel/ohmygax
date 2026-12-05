@@ -64,27 +64,35 @@ export async function POST(req: NextRequest) {
     if (!username || !/[a-zA-Z]/.test(username)) {
       return NextResponse.json({ error: "Username must include at least one letter." }, { status: 400 });
     }
+    const existingUser = await db.user.findUnique({ where: { username }, select: { user_id: true } });
+    if (existingUser) {
+      return NextResponse.json({ error: "That username is already in use. Choose another username." }, { status: 409 });
+    }
 
     const defaultPassword = generateDefaultPassword();
     const hashed = await bcrypt.hash(defaultPassword, 10);
 
-    const user = await db.user.create({
-      data: {
-        username,
-        password: hashed,
-        full_name: fullName,
-        role: body.role === "admin" ? "admin" : "cashier",
-        must_change_password: true,
-        security_question: null,
-        security_answer_hash: null,
-      },
-    });
+    const user = await db.$transaction(async (tx) => {
+      const created = await tx.user.create({
+        data: {
+          username,
+          password: hashed,
+          full_name: fullName,
+          role: body.role === "admin" ? "admin" : "cashier",
+          must_change_password: true,
+          security_question: null,
+          security_answer_hash: null,
+        },
+      });
 
-    await writeAuditLog(db, {
-      user: session,
-      action: "USER_CREATE",
-      module: "User Management",
-      details: `Created ${user.role} account for ${user.full_name} (${user.username})`,
+      await writeAuditLog(tx, {
+        user: session,
+        action: "USER_CREATE",
+        module: "User Management",
+        details: `Created ${created.role} account for ${created.full_name} (${created.username})`,
+      });
+
+      return created;
     });
 
     return NextResponse.json(
@@ -101,6 +109,10 @@ export async function POST(req: NextRequest) {
     if (error instanceof AuthError) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }
-    throw error;
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "P2002") {
+      return NextResponse.json({ error: "That username is already in use. Choose another username." }, { status: 409 });
+    }
+    console.error("User creation failed:", error);
+    return NextResponse.json({ error: "Could not create the user account. Please try again." }, { status: 500 });
   }
 }

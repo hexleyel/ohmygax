@@ -237,6 +237,9 @@ function PriceManagementPageView() {
         <p className="mt-1 text-sm text-slate-500">
           ADMIN-ONLY · ADJUST MARGINS &amp; UNIT COSTS
         </p>
+        <p className="mt-1 text-xs text-slate-500">
+          Price changes apply to sales immediately. Existing FIFO unit costs are kept, and Reserve Stock follows the updated margin.
+        </p>
       </div>
 
       <div className="mb-5 flex gap-2 border-b border-[#e2e8f0]">

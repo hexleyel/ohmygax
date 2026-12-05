@@ -66,9 +66,6 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         throw new PriceMixError(`This Reserve Stock price layer has ${batch.reserve_qty} units. Transfer that quantity first, then transfer the next price layer separately.`);
       }
       const priceDiffers = Number(current.base_price) !== nextBasePrice || Number(current.selling_price) !== nextSellingPrice;
-      if (tiers.oldStock > 0 && priceDiffers) {
-        throw new PriceMixError("Current Stock has a different price. Sell it before transferring this batch.");
-      }
       if (nextBasePrice <= 0 || nextSellingPrice <= 0) {
         throw new PendingMarginError("Set a valid price for this Reserve Stock batch before releasing it for sale.");
       }

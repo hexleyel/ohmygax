@@ -20,5 +20,7 @@ export function realBinLocation(...values: unknown[]): string | null {
 }
 
 export function isBinLocation(value: string) {
-  return /^(?:RACK|SHELF)-[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(value) || /^[A-Z0-9]+(?:-[A-Z0-9]+){2,}$/.test(value);
+  // Accept legacy saved codes such as "SHELF A1-01" as well as the newer
+  // hyphenated form. The receipt picker submits the database code verbatim.
+  return /^(?:RACK|SHELF)[ -][A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(value) || /^[A-Z0-9]+(?:-[A-Z0-9]+){2,}$/.test(value);
 }

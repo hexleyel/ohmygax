@@ -10,8 +10,9 @@ export async function createUser(data: { username: string; full_name: string; ro
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
   });
-  const result = await res.json();
-  if (!res.ok) throw new Error(result.error || "Failed to create user");
+  const result = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(result?.error || `Failed to create user (HTTP ${res.status})`);
+  if (!result || typeof result !== "object") throw new Error("The user service returned an invalid response.");
   return result;
 }
 

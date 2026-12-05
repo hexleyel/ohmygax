@@ -7,8 +7,7 @@ import { BIN_LOCATION_HINT, isBinLocation, normalizeBinLocation } from "@/lib/bi
 import { serialize } from "@/lib/serialize";
 import { calculateMarginPct, calculateSellingPrice } from "@/lib/calc";
 import { applyCategoryProductPrefix } from "@/lib/reference";
-import { setPriceForUnpricedLegacyReserve } from "@/lib/stockBatches";
-import { stockTierQuantities } from "@/lib/stockTiers";
+import { setPriceForUnpricedLegacyReserve, syncPendingBatchPrice } from "@/lib/stockBatches";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -80,17 +79,6 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
     if (changingPricing && selling_price <= 0) {
       return NextResponse.json({ error: "Enter a selling price above ₱0.00 before saving product pricing." }, { status: 400 });
     }
-    const priceActuallyChanges =
-      Number(existing.base_price) !== base_price ||
-      Number(existing.margin_pct) !== margin_pct ||
-      Number(existing.selling_price) !== selling_price;
-    if (changingPricing && priceActuallyChanges && stockTierQuantities(existing).oldStock > 0) {
-      return NextResponse.json(
-        { error: "Current Stock still contains an older price layer. Sell it before changing this product's price." },
-        { status: 409 },
-      );
-    }
-
     const updated = await db.$transaction(async (tx) => {
       if (status === "active" && location) {
         if (body.location !== undefined && location !== existing.location) {
@@ -133,6 +121,19 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
           Number(next.base_price),
           Number(next.selling_price),
         );
+        const reserveBatches = await tx.productStockBatch.findMany({
+          where: { product_id, reserve_qty: { gt: 0 } },
+          select: { batch_id: true, base_price: true },
+        });
+        for (const batch of reserveBatches) {
+          await tx.productStockBatch.update({
+            where: { batch_id: batch.batch_id },
+            data: {
+              selling_price: calculateSellingPrice(Number(batch.base_price), Number(next.margin_pct), vatRate),
+            },
+          });
+        }
+        await syncPendingBatchPrice(tx, product_id);
       }
       if (
         Number(existing.base_price) !== Number(next.base_price) ||

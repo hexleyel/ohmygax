@@ -2,6 +2,7 @@ import "dotenv/config";
 import bcrypt from "bcrypt";
 import { PrismaClient } from "../src/generated/prisma/client";
 import { PrismaMariaDb } from "@prisma/adapter-mariadb";
+import { mariaDbAdapterUrl } from "../src/lib/databaseUrl";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) {
@@ -10,7 +11,7 @@ if (!databaseUrl) {
   );
 }
 
-const adapter = new PrismaMariaDb(databaseUrl);
+const adapter = new PrismaMariaDb(mariaDbAdapterUrl(databaseUrl));
 const prisma = new PrismaClient({ adapter });
 
 async function main() {
