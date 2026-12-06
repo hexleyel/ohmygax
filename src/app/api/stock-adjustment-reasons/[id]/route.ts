@@ -33,8 +33,11 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     const duplicate = await db.stockAdjustmentReason.findFirst({ where: { code, reason_id: { not: id } }, select: { reason_id: true } });
     if (duplicate) return NextResponse.json({ error: `Reason code ${code} already exists.` }, { status: 409 });
     const row = await db.stockAdjustmentReason.update({ where: { reason_id: id }, data: { code, name, description, direction, status } });
+    const action = status !== existing.status
+      ? status === "ARCHIVED" ? "ADJUSTMENT_REASON_ARCHIVE" : "ADJUSTMENT_REASON_RESTORE"
+      : "ADJUSTMENT_REASON_UPDATE";
     try {
-      await writeAuditLog(db, { user: session, action: status === "ARCHIVED" ? "ADJUSTMENT_REASON_ARCHIVE" : "ADJUSTMENT_REASON_UPDATE", module: "File Maintenance", details: `Updated stock adjustment reason ${row.code} (${row.name}).` });
+      await writeAuditLog(db, { user: session, action, module: "Stock Adjustment Reasons", details: `${action === "ADJUSTMENT_REASON_ARCHIVE" ? "Archived" : action === "ADJUSTMENT_REASON_RESTORE" ? "Restored" : "Updated"} stock adjustment reason ${row.code} (${row.name}).` });
     } catch (auditError) {
       console.error("Adjustment reason audit log failed:", auditError);
     }
@@ -53,7 +56,7 @@ async function setStatus(req: NextRequest, { params }: Params, status: string) {
     const session = requireAuth(req, "admin");
     const reason_id = Number((await params).id);
     const row = await db.stockAdjustmentReason.update({ where: { reason_id }, data: { status } });
-    await writeAuditLog(db, { user: session, action: status === "ARCHIVED" ? "ADJUSTMENT_REASON_ARCHIVE" : "ADJUSTMENT_REASON_RESTORE", module: "File Maintenance", details: `${status === "ARCHIVED" ? "Archived" : "Restored"} reason ${row.code}.` });
+    await writeAuditLog(db, { user: session, action: status === "ARCHIVED" ? "ADJUSTMENT_REASON_ARCHIVE" : "ADJUSTMENT_REASON_RESTORE", module: "Stock Adjustment Reasons", details: `${status === "ARCHIVED" ? "Archived" : "Restored"} reason ${row.code}.` });
     return NextResponse.json(serialize(row));
   } catch (error) {
     if (error instanceof AuthError) return NextResponse.json({ error: error.message }, { status: error.status });

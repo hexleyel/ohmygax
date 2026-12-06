@@ -7,7 +7,6 @@ import { serialize } from "@/lib/serialize";
 import { purchaseOrderLineKey } from "@/lib/purchaseOrderLineKey";
 import { todayInManila } from "@/lib/dateOnly";
 import { realBinLocation } from "@/lib/binLocations";
-import { rejectMutationAfterXReport } from "@/lib/shiftMutationGuard";
 import { isNonNegativeCurrencyAmount } from "@/lib/formValidation";
 
 export async function GET(req: NextRequest) {
@@ -35,7 +34,9 @@ export async function GET(req: NextRequest) {
         items: { include: { product: true, warehouseLocation: true } },
         createdBy: { select: { full_name: true, role: true } },
       },
-      orderBy: { order_date: "desc" },
+      // PO ids are allocated in creation order; order_date may be backdated or
+      // stored at date-level precision, so use the id as the canonical recency sort.
+      orderBy: { po_id: "desc" },
       take,
     });
     const productIds = Array.from(new Set(orders.flatMap((order) => order.items.map((item) => item.product_id))));
@@ -92,8 +93,6 @@ type POItem = { product_id: number; quantity: number; unit_cost: number };
 export async function POST(req: NextRequest) {
   try {
     const session = requireAuth(req);
-    const lockResponse = await rejectMutationAfterXReport(session.user_id);
-    if (lockResponse) return lockResponse;
     const body = await req.json();
     const items: POItem[] = Array.isArray(body.items) ? body.items : [];
 

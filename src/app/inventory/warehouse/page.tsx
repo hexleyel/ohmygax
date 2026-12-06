@@ -389,8 +389,8 @@ function WarehousePageView() {
                   <tbody>
                     {batchLoading ? <tr><td colSpan={6} className="px-4 py-8 text-center text-slate-500">Loading batches…</td></tr> : stockBatches.length ? stockBatches.map((batch, index) => (
                       <tr key={batch.batch_id} className="border-t border-slate-200">
-                        <td className="whitespace-nowrap px-4 py-3"><span className={`mr-2 inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold ${batch.unassigned ? "bg-amber-50 text-amber-700" : "bg-blue-50 text-blue-700"}`}>#{index + 1}{index === 0 ? " · Next" : ""}</span>{batch.unassigned ? `Opening stock${batch.date ? ` · ${formatDateTimeMDY(batch.date)}` : ""}` : formatDateTimeMDY(batch.date)}</td>
-                        <td className="whitespace-nowrap px-4 py-3">{batch.unassigned ? "OPENING" : batch.po_number || "—"}</td><td className="whitespace-nowrap px-4 py-3">{batch.unassigned ? "Opening Balance" : batch.supplier || "—"}</td>
+                        <td className="whitespace-nowrap px-4 py-3"><span className={`mr-2 inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold ${batch.unassigned ? "bg-amber-50 text-amber-700" : "bg-blue-50 text-blue-700"}`}>#{index + 1}</span>{formatDateTimeMDY(batch.date)}</td>
+                        <td className="whitespace-nowrap px-4 py-3">{batch.po_number?.trim() || "—"}</td><td className="whitespace-nowrap px-4 py-3">{batch.supplier?.trim() || "—"}</td>
                         <td className="px-4 py-3 text-right tabular-nums">{batch.quantity}</td>
                         <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">{batch.unit_cost == null ? "—" : `₱${Number(batch.unit_cost).toFixed(2)}`}</td>
                         <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">{batch.selling_price == null ? "—" : `₱${Number(batch.selling_price).toFixed(2)}`}</td>

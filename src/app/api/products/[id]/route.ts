@@ -166,23 +166,25 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
     const restored = existing.status === "archived" && updated.status === "active";
 
     let action = "PRODUCT_UPDATE";
+    let module = "Products";
     let details = `Updated product ${updated.sku} — ${updated.name}`;
 
     if (baseChanged || marginChanged || sellingChanged) {
-      action = "PRODUCT_PRICE_CHANGE";
-      details = `${updated.sku} — ${updated.name}: base ₱${Number(existing.base_price).toFixed(2)} → ₱${Number(updated.base_price).toFixed(2)}, margin ${Number(existing.margin_pct).toFixed(2)}% → ${Number(updated.margin_pct).toFixed(2)}%, selling ₱${Number(existing.selling_price).toFixed(2)} → ₱${Number(updated.selling_price).toFixed(2)}`;
+      action = "PRICE_UPDATE";
+      module = "Price Management";
+      details = `Updated ${updated.name} price: Cost ₱${Number(existing.base_price).toFixed(2)} → ₱${Number(updated.base_price).toFixed(2)}, Margin ${Number(existing.margin_pct).toFixed(2)}% → ${Number(updated.margin_pct).toFixed(2)}%, Selling Price ₱${Number(existing.selling_price).toFixed(2)} → ₱${Number(updated.selling_price).toFixed(2)} by ${session.full_name}`;
     } else if (restored) {
       action = "PRODUCT_RESTORE";
-      details = `Restored product ${updated.sku} — ${updated.name}`;
+      details = `Restored product ${updated.sku} - ${updated.name}`;
     } else if (existing.status !== updated.status) {
       action = "PRODUCT_STATUS_CHANGE";
-      details = `${updated.sku} — ${updated.name}: ${existing.status} → ${updated.status}`;
+      details = `${updated.sku} - ${updated.name}: ${existing.status} -> ${updated.status}`;
     }
 
     await writeAuditLog(db, {
       user: session,
       action,
-      module: "Product Management",
+      module,
       details,
     });
 
@@ -219,7 +221,7 @@ export async function DELETE(req: NextRequest, { params }: RouteParams) {
     await writeAuditLog(db, {
       user: session,
       action: "PRODUCT_ARCHIVE",
-      module: "Product Management",
+      module: "Products",
       details: `Archived product ${updated.sku} — ${updated.name}`,
     });
 

@@ -62,7 +62,7 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
       action: status !== existing.status
         ? status === "archived" ? "UOM_ARCHIVE" : "UOM_RESTORE"
         : "UOM_UPDATE",
-      module: "File Maintenance",
+      module: "Unit of Measurement",
       details: status !== existing.status
         ? `${status === "archived" ? "Archived" : "Restored"} unit of measurement ${updated.code}`
         : `Updated unit ${existing.code} to ${updated.code} (${updated.name})`,
@@ -101,7 +101,7 @@ export async function DELETE(req: NextRequest, { params }: RouteParams) {
     await writeAuditLog(db, {
       user: session,
       action: "UOM_ARCHIVE",
-      module: "File Maintenance",
+      module: "Unit of Measurement",
       details: `Archived unit of measurement ${existing.code}`,
     });
 

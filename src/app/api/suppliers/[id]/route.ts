@@ -43,7 +43,7 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
     await writeAuditLog(db, {
       user: session,
       action: "SUPPLIER_UPDATE",
-      module: "Supplier Management",
+      module: "Suppliers",
       details: `Updated supplier ${updated.name}`,
     });
 
@@ -77,7 +77,7 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
     await writeAuditLog(db, {
       user: session,
       action: status === "inactive" ? "SUPPLIER_ARCHIVE" : "SUPPLIER_REACTIVATE",
-      module: "Supplier Management",
+      module: "Suppliers",
       details: `${status === "inactive" ? "Archived" : "Reactivated"} supplier ${updated.name}`,
     });
 
@@ -103,7 +103,7 @@ export async function DELETE(req: NextRequest, { params }: RouteParams) {
     await writeAuditLog(db, {
       user: session,
       action: "SUPPLIER_ARCHIVE",
-      module: "Supplier Management",
+      module: "Suppliers",
       details: `Deactivated supplier ${updated.name}`,
     });
 

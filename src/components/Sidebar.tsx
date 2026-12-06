@@ -26,6 +26,7 @@ export default function Sidebar({
 }: SidebarProps) {
   const pathname = usePathname();
   const { user, requestLogout } = useSession();
+  const [cashierShiftOpen, setCashierShiftOpen] = useState<boolean | null>(null);
   const routeGroup = SIDEBAR_NAV.find((item) => item.type === "group" && item.items.some((child) => isActivePath(pathname, child.href)));
   const [activeGroup, setActiveGroup] = useState<string | null>(routeGroup?.type === "group" ? routeGroup.label : null);
 
@@ -33,6 +34,31 @@ export default function Sidebar({
     const nextGroup = SIDEBAR_NAV.find((item) => item.type === "group" && item.items.some((child) => isActivePath(pathname, child.href)));
     setActiveGroup(nextGroup?.type === "group" ? nextGroup.label : null);
   }, [pathname]);
+
+  useEffect(() => {
+    if (user?.role !== "cashier") {
+      setCashierShiftOpen(null);
+      return;
+    }
+    let active = true;
+    const refreshShift = async () => {
+      try {
+        const response = await fetch("/api/cash-sessions", { cache: "no-store" });
+        const data = await response.json();
+        if (active) setCashierShiftOpen(response.ok && Boolean(data.openSession) && !data.dailyLock);
+      } catch {
+        if (active) setCashierShiftOpen(false);
+      }
+    };
+    void refreshShift();
+    const timer = window.setInterval(refreshShift, 2500);
+    window.addEventListener("focus", refreshShift);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refreshShift);
+    };
+  }, [user?.role]);
 
   const visibleNav = useMemo(() => {
     const isAdmin = user?.role === "admin";
@@ -58,6 +84,7 @@ export default function Sidebar({
   }, [user]);
 
   const toggleGroup = (label: string) => setActiveGroup((current) => current === label ? null : label);
+  const cashierRoutesDisabled = user?.role === "cashier" && cashierShiftOpen !== true;
 
   return (
     <>
@@ -126,8 +153,9 @@ export default function Sidebar({
         <nav className="flex-1 space-y-2">
           {visibleNav.map((item) => {
             if (item.type === "link") {
+              const disabled = cashierRoutesDisabled && item.href === "/transactions/pos";
               return (
-                <Link
+                disabled ? <span key={item.href} aria-disabled="true" className="block cursor-not-allowed rounded-lg px-3 py-2 text-sm font-semibold uppercase text-gray-400 opacity-50 pointer-events-none">{item.label}</span> : <Link
                   key={item.href}
                   href={item.href}
                   className={`block rounded-lg px-3 py-2 text-sm font-semibold uppercase transition ${
@@ -142,6 +170,7 @@ export default function Sidebar({
             }
 
             const group = item as SidebarGroupItem;
+            const disabledGroup = cashierRoutesDisabled && group.items.some((child) => child.href.startsWith("/delivery"));
             const hasActiveChild = group.items.some((child) => isActivePath(pathname, child.href));
             const isOpen = activeGroup === group.label;
 
@@ -149,8 +178,9 @@ export default function Sidebar({
               <div key={group.label}>
                 <button
                   type="button"
+                  disabled={disabledGroup}
                   onClick={() => toggleGroup(group.label)}
-                  className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm font-semibold uppercase tracking-[0.2em] transition hover:bg-blue-600/10 hover:text-blue-600 ${hasActiveChild ? "bg-blue-600/10 text-blue-600" : "text-slate-600"}`}
+                  className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm font-semibold uppercase tracking-[0.2em] transition ${disabledGroup ? "cursor-not-allowed text-gray-400 opacity-50" : `hover:bg-blue-600/10 hover:text-blue-600 ${hasActiveChild ? "bg-blue-600/10 text-blue-600" : "text-slate-600"}`}`}
                 >
                   <span>{group.label}</span>
                   <span className="text-xs">{isOpen ? "−" : "+"}</span>
@@ -158,7 +188,7 @@ export default function Sidebar({
                 {isOpen ? (
                   <div className="mt-1 space-y-1 pl-4">
                     {group.items.map((child) => (
-                      <Link
+                      disabledGroup || (cashierRoutesDisabled && child.href === "/transactions/pos") ? <span key={child.href} aria-disabled="true" className="block cursor-not-allowed rounded-lg px-3 py-2 text-sm text-gray-400 opacity-50 pointer-events-none">{child.label}</span> : <Link
                         key={child.href}
                         href={child.href}
                         className={`block rounded-lg px-3 py-2 text-sm transition ${

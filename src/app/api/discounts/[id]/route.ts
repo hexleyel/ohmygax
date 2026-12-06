@@ -42,7 +42,10 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     const duplicate = await db.discount.findFirst({ where: { code, discount_id: { not: id } }, select: { discount_id: true } });
     if (duplicate) return NextResponse.json({ error: `Discount code ${code} already exists.` }, { status: 409 });
     const row = await db.discount.update({ where: { discount_id: id }, data: { code, name, type, value, status, threshold_units } });
-    await writeAuditLog(db, { user: session, action: status === "ARCHIVED" ? "DISCOUNT_ARCHIVE" : "DISCOUNT_UPDATE", module: "File Maintenance", details: `Updated discount ${row.code} (${row.name}).` });
+    const action = status !== existing.status
+      ? status === "ARCHIVED" ? "DISCOUNT_ARCHIVE" : "DISCOUNT_RESTORE"
+      : "DISCOUNT_UPDATE";
+    await writeAuditLog(db, { user: session, action, module: "Discounts", details: `${action === "DISCOUNT_ARCHIVE" ? "Archived" : action === "DISCOUNT_RESTORE" ? "Restored" : "Updated"} discount ${row.code} (${row.name}).` });
     return NextResponse.json(serialize(row));
   } catch (error) {
     if (error instanceof AuthError) return NextResponse.json({ error: error.message }, { status: error.status });
@@ -58,7 +61,7 @@ async function setStatus(req: NextRequest, { params }: Params, status: string) {
     const session = requireAuth(req, "admin");
     const discount_id = Number((await params).id);
     const row = await db.discount.update({ where: { discount_id }, data: { status } });
-    await writeAuditLog(db, { user: session, action: status === "ARCHIVED" ? "DISCOUNT_ARCHIVE" : "DISCOUNT_RESTORE", module: "File Maintenance", details: `${status === "ARCHIVED" ? "Archived" : "Restored"} discount ${row.code}.` });
+    await writeAuditLog(db, { user: session, action: status === "ARCHIVED" ? "DISCOUNT_ARCHIVE" : "DISCOUNT_RESTORE", module: "Discounts", details: `${status === "ARCHIVED" ? "Archived" : "Restored"} discount ${row.code}.` });
     return NextResponse.json(serialize(row));
   } catch (error) {
     if (error instanceof AuthError) return NextResponse.json({ error: error.message }, { status: error.status });

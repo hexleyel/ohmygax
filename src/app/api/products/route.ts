@@ -210,7 +210,7 @@ export async function POST(req: NextRequest) {
     await writeAuditLog(db, {
       user: session,
       action: "PRODUCT_CREATE",
-      module: "Product Management",
+      module: "Products",
       details: `Created product ${newProduct.sku} — ${newProduct.name}`,
     });
 

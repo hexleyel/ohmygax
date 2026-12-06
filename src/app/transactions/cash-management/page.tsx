@@ -99,6 +99,7 @@ export default function CashManagementPage() {
   const [openSession, setOpenSession] = useState<CashSession | null>(null);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [dailyLock, setDailyLock] = useState<DailyLock>(null);
+  const [shiftOpenedToday, setShiftOpenedToday] = useState(false);
   const [beginningBalanceInput, setBeginningBalanceInput] = useState("3000.00");
   const [countedDenominations, setCountedDenominations] = useState<DenominationCounts>(emptyDenominations);
   const [loading, setLoading] = useState(true);
@@ -116,10 +117,12 @@ export default function CashManagementPage() {
       setOpenSession((data.openSession ?? data.session ?? null) as CashSession | null);
       setTransactions(Array.isArray(data.transactions) ? data.transactions as Transaction[] : []);
       setDailyLock((data.dailyLock ?? null) as DailyLock);
+      setShiftOpenedToday(Boolean(data.shiftOpenedToday));
     } catch (err) {
       setOpenSession(null);
       setTransactions([]);
       setDailyLock(null);
+      setShiftOpenedToday(false);
       setError(err instanceof Error ? err.message : "Failed to load cash session.");
     } finally {
       setLoading(false);
@@ -181,8 +184,7 @@ export default function CashManagementPage() {
       );
       setCountedDenominations(emptyDenominations());
       setConfirmClose(false);
-      await load();
-      router.push("/transactions/xz-reports");
+      router.replace("/transactions/xz-reports");
       router.refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to close shift");
@@ -257,7 +259,6 @@ export default function CashManagementPage() {
                   <div className="rounded-xl bg-slate-50 p-3">
                     <p className="text-xs font-medium text-slate-500">Expected Cash</p>
                     <p className="mt-1 text-lg font-bold tabular-nums text-slate-900">{pesoMoney(expectedCash)}</p>
-                    <p className="mt-1 text-[10px] text-slate-500">Beginning balance + cash POS and completed delivery collections; excludes GCash.</p>
                   </div>
                   <div className="rounded-xl bg-slate-50 p-3">
                     <p className="text-xs font-medium text-slate-500">Actual Cash Counted</p>
@@ -286,6 +287,12 @@ export default function CashManagementPage() {
                   </div>
                 </div>
               </form>
+            ) : shiftOpenedToday ? (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-slate-700">
+                <p className="font-semibold">Your shift is closed for today.</p>
+                <p className="mt-1 text-sm">Only one shift may be opened per business day. You can review or generate today&apos;s X-Report.</p>
+                <Link href="/transactions/xz-reports" className="mt-3 inline-flex rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">View X &amp; Z Reports</Link>
+              </div>
             ) : (
               <form onSubmit={handleOpen} className="space-y-4">
                 <label className="block max-w-md">

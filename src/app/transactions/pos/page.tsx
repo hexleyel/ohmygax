@@ -6,6 +6,7 @@ import { listProducts } from "@/utils/api-services/productService";
 import { getSettings } from "@/utils/api-services/settingsService";
 import { checkout, recordVoidedItem } from "@/utils/api-services/posService";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { calculateCartTotals } from "@/lib/calc";
 import { isCylinderProduct } from "@/lib/productCategories";
 import { getCashSessionStatus } from "@/utils/api-services/cashSessionService";
@@ -56,6 +57,7 @@ const QUICK_AMOUNTS = [50, 100, 200, 500, 1000];
 
 export default function PosPage() {
   const { user } = useSession();
+  const router = useRouter();
   const [products, setProducts] = useState<Product[]>([]);
   const [page, setPage] = useState(1);
   const [cart, setCart] = useState<Record<number, CartLine>>({});
@@ -121,6 +123,12 @@ export default function PosPage() {
     window.addEventListener("focus", refreshShift);
     return () => { window.clearInterval(timer); window.removeEventListener("focus", refreshShift); };
   }, []);
+
+  useEffect(() => {
+    if (user?.role === "cashier" && shiftOpen === false) {
+      router.replace("/transactions/cash-management");
+    }
+  }, [router, shiftOpen, user?.role]);
 
   useEffect(() => {
     function handleModalEscape(event: KeyboardEvent) {
@@ -597,6 +605,10 @@ export default function PosPage() {
     } finally {
       setSubmitting(false);
     }
+  }
+
+  if (user?.role === "cashier" && shiftOpen !== true) {
+    return <div className="p-6 text-sm text-slate-600">A cashier shift is required. Redirecting to Cash Management…</div>;
   }
 
   return (

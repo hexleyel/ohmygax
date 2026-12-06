@@ -4,7 +4,6 @@ import { AuthError, requireAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
 import { serialize } from "@/lib/serialize";
 import { purchaseOrderLineKey } from "@/lib/purchaseOrderLineKey";
-import { rejectMutationAfterXReport } from "@/lib/shiftMutationGuard";
 import { calculateSellingPrice } from "@/lib/calc";
 import { isNonNegativeCurrencyAmount } from "@/lib/formValidation";
 
@@ -14,8 +13,6 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   try {
     const { id } = await params;
     const session = requireAuth(req, "admin");
-    const lockResponse = await rejectMutationAfterXReport(session.user_id);
-    if (lockResponse) return lockResponse;
     const poId = Number(id);
     const order = await db.purchaseOrder.findUnique({
       where: { po_id: poId },

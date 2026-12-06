@@ -22,8 +22,6 @@ import {
 import { listWarehouseLocations } from "@/utils/api-services/warehouseLocationService";
 import { realBinLocation } from "@/lib/binLocations";
 import AdminOnly from "@/components/AdminOnly";
-import { useShiftXReportStatus } from "@/hooks/useShiftXReportStatus";
-import { X_REPORT_MUTATION_LOCK_MESSAGE } from "@/lib/xReportLock";
 
 type POLine = {
   id: number;
@@ -78,8 +76,6 @@ function calculateExpectedTotal(line: POLine, draft?: ReceiptDraft) {
 
 function ReceiveOrdersPageView() {
   const { user } = useSession();
-  const { loaded: shiftStatusLoaded, failed: shiftStatusFailed, xReportGenerated } = useShiftXReportStatus();
-  const mutationsLocked = !shiftStatusLoaded || shiftStatusFailed || xReportGenerated;
   const isAdmin = user?.role === "admin";
   const [orders, setOrders] = useState<PO[]>([]);
   const [loading, setLoading] = useState(true);
@@ -99,11 +95,6 @@ function ReceiveOrdersPageView() {
   const [confirmReceiptOpen, setConfirmReceiptOpen] = useState(false);
   const [dialogError, setDialogError] = useState("");
 
-  useEffect(() => {
-    if (!xReportGenerated) return;
-    setSelectedPO(null);
-    setConfirmReceiptOpen(false);
-  }, [xReportGenerated]);
 
   async function load() {
     setLoading(true);
@@ -162,10 +153,6 @@ function ReceiveOrdersPageView() {
   }, []);
 
   function openReceive(order: PO) {
-    if (mutationsLocked) {
-      setError(X_REPORT_MUTATION_LOCK_MESSAGE);
-      return;
-    }
     const lines = order.items.filter((line) => !isLineComplete(line));
     setViewing(null);
     setSelectedPO({ order, lines });
@@ -292,11 +279,6 @@ function ReceiveOrdersPageView() {
   }
 
   async function saveReceive() {
-    if (mutationsLocked) {
-      setDialogError(X_REPORT_MUTATION_LOCK_MESSAGE);
-      setConfirmReceiptOpen(false);
-      return;
-    }
     if (!selectedPO) return;
     setDialogError("");
     const errors = getReceiptErrors();
@@ -366,9 +348,6 @@ function ReceiveOrdersPageView() {
         </p>
         <h1 className="text-3xl font-semibold uppercase">Receive Orders</h1>
       </div>
-      {!shiftStatusLoaded && !xReportGenerated ? <p className="mb-4 text-sm text-slate-500">Checking shift status…</p> : null}
-      {xReportGenerated ? <p role="status" className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">{X_REPORT_MUTATION_LOCK_MESSAGE} Purchase order receiving is unavailable.</p> : null}
-      {shiftStatusFailed ? <p role="alert" className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">Shift status could not be verified. Receiving is temporarily unavailable.</p> : null}
 
       {!selectedPO ? <>
       <PurchaseOrderStatusTabs
@@ -433,7 +412,7 @@ function ReceiveOrdersPageView() {
                         >
                           View
                         </button>
-                        {isAdmin && receivableLines.length && !mutationsLocked ? (
+                        {isAdmin && receivableLines.length ? (
                           <button
                             type="button"
                             onClick={() => openReceive(order)}
@@ -528,7 +507,7 @@ function ReceiveOrdersPageView() {
           </div>
         </div>
       ) : null}
-      {selectedPO && !mutationsLocked ? (
+      {selectedPO ? (
         <section className="mt-6 w-full rounded-2xl border border-slate-200 bg-white p-4 shadow-sm md:p-6">
           <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
             <div>
@@ -592,7 +571,7 @@ function ReceiveOrdersPageView() {
           </div>
         </section>
       ) : null}
-      {selectedPO && confirmReceiptOpen && !mutationsLocked ? (
+      {selectedPO && confirmReceiptOpen ? (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/50 p-4" role="presentation">
           <section
             role="dialog"

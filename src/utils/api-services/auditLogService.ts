@@ -5,3 +5,10 @@ export async function listAuditLogs(filters: Record<string, string> = {}) {
   if (!res.ok) throw new Error("Failed to load audit logs");
   return res.json();
 }
+
+export async function listAuditActions(): Promise<string[]> {
+  const res = await fetch("/api/audit-logs?distinctActions=1");
+  if (!res.ok) throw new Error("Failed to load audit actions");
+  const actions: unknown = await res.json();
+  return Array.isArray(actions) ? actions.filter((action): action is string => typeof action === "string") : [];
+}

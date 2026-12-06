@@ -425,19 +425,42 @@ export async function POST(req: NextRequest) {
           });
         }
         const tiers = stockTierQuantities(currentStock);
-        if (tiers.oldStock < item.quantity) {
+        const quantityAuthorization = overrideAuthorizations.get(product.product_id)?.quantity;
+        if (tiers.oldStock < item.quantity && !quantityAuthorization) {
           throw new FifoStockError(`Insufficient In Stock for ${product.name}. Transfer Reserve Stock before checkout.`);
         }
-        const batchReconciliation = await reconcileActiveBatchesToStock(tx, currentStock, tiers.oldStock);
-        if (batchReconciliation) {
-          await writeAuditLog(tx, {
-            user: session,
-            action: "FIFO_STOCK_RECONCILED",
-            module: "Point of Sale",
-            details: `${product.name} (${product.sku}): Current Stock ${batchReconciliation.activeStockQty}, FIFO layers ${batchReconciliation.previousBatchQty}; ${batchReconciliation.method} adjustment ${batchReconciliation.adjustment} before sale.`,
+        if (quantityAuthorization) {
+          // An Administrator authorized selling beyond Current Stock. Consume
+          // only the positive Current Stock quantity represented by FIFO layers;
+          // the product tier itself is allowed to cross below zero.
+          let remainingBatchQty = Math.min(item.quantity, Math.max(0, tiers.oldStock));
+          const batches = await tx.productStockBatch.findMany({
+            where: { product_id: product.product_id, transferred_qty: { gt: 0 } },
+            orderBy: [{ received_at: "asc" }, { batch_id: "asc" }],
+            select: { batch_id: true, transferred_qty: true },
           });
+          for (const batch of batches) {
+            if (remainingBatchQty <= 0) break;
+            const take = Math.min(remainingBatchQty, batch.transferred_qty);
+            const consumed = await tx.productStockBatch.updateMany({
+              where: { batch_id: batch.batch_id, transferred_qty: { gte: take } },
+              data: { transferred_qty: { decrement: take } },
+            });
+            if (consumed.count === 0) throw new FifoStockError("Stock batch changed during FIFO deduction. Refresh and try again.");
+            remainingBatchQty -= take;
+          }
+        } else {
+          const batchReconciliation = await reconcileActiveBatchesToStock(tx, currentStock, tiers.oldStock);
+          if (batchReconciliation) {
+            await writeAuditLog(tx, {
+              user: session,
+              action: "FIFO_STOCK_RECONCILED",
+              module: "Point of Sale",
+              details: `${product.name} (${product.sku}): Current Stock ${batchReconciliation.activeStockQty}, FIFO layers ${batchReconciliation.previousBatchQty}; ${batchReconciliation.method} adjustment ${batchReconciliation.adjustment} before sale.`,
+            });
+          }
+          await consumeActiveBatchesFIFO(tx, product.product_id, item.quantity);
         }
-        await consumeActiveBatchesFIFO(tx, product.product_id, item.quantity);
         const nextTiers = {
           newStock: tiers.newStock,
           oldStock: tiers.oldStock - item.quantity,

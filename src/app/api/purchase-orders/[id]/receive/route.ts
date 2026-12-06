@@ -15,7 +15,6 @@ import {
   validateReceipt,
   type LineStatus,
 } from "@/lib/receiving";
-import { rejectMutationAfterXReport } from "@/lib/shiftMutationGuard";
 import { calculateSellingPrice } from "@/lib/calc";
 import { createReserveStockBatch, FifoStockError, reversePurchaseOrderReserveBatches } from "@/lib/stockBatches";
 import { isNonNegativeCurrencyAmount } from "@/lib/formValidation";
@@ -40,8 +39,6 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   try {
     const { id } = await params;
     const session = requireAuth(req, "admin");
-    const lockResponse = await rejectMutationAfterXReport(session.user_id);
-    if (lockResponse) return lockResponse;
     const po_id = Number(id);
     if (!Number.isInteger(po_id) || po_id < 1) return NextResponse.json({ error: "Invalid purchase order." }, { status: 400 });
     const body = await req.json().catch(() => null);
@@ -159,6 +156,40 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         { receivedQty: requestedQty, damagedQty: damaged_qty },
         { receivedQty: line.received_qty, damagedQty: line.damaged_qty },
       );
+      const currentStock = await tx.product.findUniqueOrThrow({
+        where: { product_id: line.product_id },
+      });
+      const previousUnitCost = Number(line.unit_cost);
+      const currentMargin = Number(currentStock.margin_pct);
+      const previousSellingPrice = calculateSellingPrice(previousUnitCost, currentMargin);
+      const receivedSellingPrice = calculateSellingPrice(unitCost, currentMargin);
+      const unitCostChanged = Math.round(previousUnitCost * 100) !== Math.round(unitCost * 100);
+      const poReference = order.reference_no ?? `PO #${po_id}`;
+
+      if (unitCostChanged) {
+        await tx.priceHistory.create({
+          data: {
+            product_id: line.product_id,
+            changed_by_id: session.user_id,
+            changed_by_role: session.role,
+            source: "Receive Orders",
+            context: poReference,
+            previous_base_price: previousUnitCost,
+            new_base_price: unitCost,
+            previous_margin_pct: currentMargin,
+            new_margin_pct: currentMargin,
+            previous_selling_price: previousSellingPrice,
+            new_selling_price: receivedSellingPrice,
+          },
+        });
+        await writeAuditLog(tx, {
+          user: session,
+          action: "PRICE_UPDATE",
+          module: "Receive Orders",
+          details: `Updated received price for ${poReference} · ${line.product.name}: Unit Cost ₱${previousUnitCost.toFixed(2)} → ₱${unitCost.toFixed(2)}, Margin ${currentMargin.toFixed(2)}% → ${currentMargin.toFixed(2)}%, Selling Price ₱${previousSellingPrice.toFixed(2)} → ₱${receivedSellingPrice.toFixed(2)} by ${session.full_name} (${session.role === "admin" ? "Admin" : "Cashier"}).`,
+        });
+      }
+
       let warehouseLocationId: number | null = null;
       if (location && requestedQty > line.received_qty) {
         const alreadyAssignedHere = Boolean(realBinLocation(line.product.location, line.warehouseLocation?.code, priorLocationByProduct.get(line.product_id)));
@@ -217,9 +248,6 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       if (delta !== 0) {
         const cylinderCodes = await cylinderCategoryCodes(tx);
         const isCylinder = isCylinderProduct(line.product, cylinderCodes);
-        const currentStock = await tx.product.findUniqueOrThrow({
-          where: { product_id: line.product_id },
-        });
         const tiers = stockTierQuantities(currentStock);
         if (delta < 0) {
           if (tiers.newStock < -delta) {

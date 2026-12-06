@@ -108,12 +108,10 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
           where: { product_id: item.product_id },
         });
         const tiers = stockTierQuantities(currentStock);
-        if (tiers.oldStock < item.quantity) {
-          throw new InsufficientStockError(`${item.product.name} (Current Stock: ${tiers.oldStock}; Reserve Stock: ${tiers.newStock}. Transfer reserve stock into Current Stock via Warehouse Stock Transfer first.)`);
-        }
         await reconcileActiveBatchesToStock(tx, currentStock, tiers.oldStock);
         const nextTiers = { newStock: tiers.newStock, oldStock: tiers.oldStock - item.quantity };
-        await consumeActiveBatchesFIFO(tx, item.product_id, item.quantity);
+        const consumableQty = Math.max(0, Math.min(item.quantity, tiers.oldStock));
+        if (consumableQty > 0) await consumeActiveBatchesFIFO(tx, item.product_id, consumableQty);
         const stockUpdate = await tx.product.updateMany({
           where: { product_id: item.product_id, stock_qty: currentStock.stock_qty },
           data: {

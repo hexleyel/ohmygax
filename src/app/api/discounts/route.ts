@@ -39,7 +39,7 @@ export async function POST(req: NextRequest) {
     const existing = await db.discount.findUnique({ where: { code } });
     if (existing) return NextResponse.json({ error: `Discount code ${code} already exists.` }, { status: 409 });
     const row = await db.discount.create({ data: { code, name, type, value, threshold_units } });
-    await writeAuditLog(db, { user: session, action: "DISCOUNT_CREATE", module: "File Maintenance", details: `Created discount ${row.code} (${row.name}).` });
+    await writeAuditLog(db, { user: session, action: "DISCOUNT_CREATE", module: "Discounts", details: `Created discount ${row.code} (${row.name}).` });
     return NextResponse.json(serialize(row), { status: 201 });
   } catch (error) {
     if (error instanceof AuthError) return NextResponse.json({ error: error.message }, { status: error.status });

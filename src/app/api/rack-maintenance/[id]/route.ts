@@ -34,7 +34,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     if ((capacity !== null && !Number.isInteger(capacity)) || (capacity !== null && capacity < 1)) return NextResponse.json({ error: "Capacity must be a positive whole number." }, { status: 400 });
     if (location_type !== "RACK" && location_type !== "SHELF") return NextResponse.json({ error: "Location type must be RACK or SHELF." }, { status: 400 });
     const rack = await db.warehouseLocation.update({ where: { location_id }, data: { code, name, zone, capacity, location_type } });
-    await writeAuditLog(db, { user: session, action: "RACK_UPDATE", module: "File Maintenance", details: `Updated storage location ${rack.code}.` });
+    await writeAuditLog(db, { user: session, action: "RACK_UPDATE", module: "Rack Maintenance", details: `Updated storage location ${rack.code}.` });
     return NextResponse.json(serialize(rack));
   } catch (error) {
     if (error instanceof AuthError) return NextResponse.json({ error: error.message }, { status: error.status });
@@ -52,7 +52,7 @@ export async function DELETE(req: NextRequest, { params }: Params) {
     const assigned = await db.product.findFirst({ where: { location: rack.code, status: "active" }, select: { name: true } });
     if (assigned) return NextResponse.json({ error: `Cannot archive ${rack.code} while it is assigned to ${assigned.name}.` }, { status: 409 });
     const updated = await db.warehouseLocation.update({ where: { location_id }, data: { status: "archived", archived_at: new Date() } });
-    await writeAuditLog(db, { user: session, action: "RACK_ARCHIVE", module: "File Maintenance", details: `Archived rack location ${rack.code}.` });
+    await writeAuditLog(db, { user: session, action: "RACK_ARCHIVE", module: "Rack Maintenance", details: `Archived rack location ${rack.code}.` });
     return NextResponse.json(serialize(updated));
   } catch (error) {
     if (error instanceof AuthError) return NextResponse.json({ error: error.message }, { status: error.status });
@@ -66,7 +66,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
     const session = requireAuth(req, "admin");
     const location_id = Number((await params).id);
     const updated = await db.warehouseLocation.update({ where: { location_id }, data: { status: "active", archived_at: null } });
-    await writeAuditLog(db, { user: session, action: "RACK_RESTORE", module: "File Maintenance", details: `Restored rack location ${updated.code}.` });
+    await writeAuditLog(db, { user: session, action: "RACK_RESTORE", module: "Rack Maintenance", details: `Restored rack location ${updated.code}.` });
     return NextResponse.json(serialize(updated));
   } catch (error) {
     if (error instanceof AuthError) return NextResponse.json({ error: error.message }, { status: error.status });

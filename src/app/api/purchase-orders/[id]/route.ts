@@ -4,7 +4,6 @@ import { AuthError, requireAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
 import { serialize } from "@/lib/serialize";
 import { purchaseOrderLineKey } from "@/lib/purchaseOrderLineKey";
-import { rejectMutationAfterXReport } from "@/lib/shiftMutationGuard";
 import { isNonNegativeCurrencyAmount } from "@/lib/formValidation";
 
 type RouteParams = { params: Promise<{ id: string }> };
@@ -12,8 +11,6 @@ type RouteParams = { params: Promise<{ id: string }> };
 export async function PATCH(req: NextRequest, { params }: RouteParams) {
   try {
     const session = requireAuth(req);
-    const lockResponse = await rejectMutationAfterXReport(session.user_id);
-    if (lockResponse) return lockResponse;
     const poId = Number((await params).id);
     if (!Number.isInteger(poId) || poId < 1) return NextResponse.json({ error: "Invalid purchase order." }, { status: 400 });
     const order = await db.purchaseOrder.findUnique({ where: { po_id: poId }, include: { items: true } });

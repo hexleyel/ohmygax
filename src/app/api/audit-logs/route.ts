@@ -7,6 +7,14 @@ export async function GET(req: NextRequest) {
   try {
     requireAuth(req, "admin");
     const { searchParams } = new URL(req.url);
+    if (searchParams.get("distinctActions") === "1") {
+      const actions = await db.auditLog.findMany({
+        distinct: ["action"],
+        select: { action: true },
+        orderBy: { action: "asc" },
+      });
+      return NextResponse.json(serialize(actions.map((entry) => entry.action)));
+    }
     const search = searchParams.get("search") || "";
     const action = searchParams.get("action") || "";
     const role = searchParams.get("role") || "";

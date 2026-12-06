@@ -122,7 +122,7 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
       await writeAuditLog(tx, {
         user: session,
         action,
-        module: "File Maintenance",
+        module: "Categories",
         details: `Updated category ${updated.name}${prefixAudit}`,
       });
       return { updated };
@@ -198,7 +198,7 @@ export async function DELETE(req: NextRequest, { params }: RouteParams) {
     await writeAuditLog(db, {
       user: session,
       action: "CATEGORY_ARCHIVE",
-      module: "File Maintenance",
+      module: "Categories",
       details: `Archived category ${existing.name}`,
     });
 

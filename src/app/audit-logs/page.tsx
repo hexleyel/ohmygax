@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { listAuditLogs } from "@/utils/api-services/auditLogService";
+import { listAuditActions, listAuditLogs } from "@/utils/api-services/auditLogService";
 import AdminOnly from "@/components/AdminOnly";
 import Pagination, { clampPage, pageSlice } from "@/components/Pagination";
 import { formatDateTimeMDY } from "@/lib/format";
@@ -38,6 +38,7 @@ function actionColor(action: string) {
 
 function AuditLogsPageView() {
   const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [actions, setActions] = useState<string[]>([]);
   const [search, setSearch] = useState("");
   const [action, setAction] = useState("");
   const [role, setRole] = useState("");
@@ -59,7 +60,11 @@ function AuditLogsPageView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [action, role]);
 
-  const actions = Array.from(new Set(logs.map((l) => l.action)));
+  useEffect(() => {
+    listAuditActions().then(setActions).catch(() => setActions([]));
+  }, []);
+
+  const availableActions = Array.from(new Set([...actions, ...logs.map((log) => log.action)])).sort();
   const currentPage = clampPage(page, logs.length);
   const visibleLogs = pageSlice(logs, currentPage);
 
@@ -87,7 +92,7 @@ function AuditLogsPageView() {
           onChange={(e) => setAction(e.target.value)}
         >
           <option value="">All</option>
-          {actions.map((a) => (
+          {availableActions.map((a) => (
             <option key={a} value={a}>
               {a}
             </option>

@@ -8,6 +8,15 @@ export function getActiveCashSession(userId: number) {
   });
 }
 
+export async function getUserShiftOpenedToday(userId: number, now = new Date()) {
+  const { start, end } = manilaDayBounds(now);
+  return db.cashSession.findFirst({
+    where: { user_id: userId, opened_at: { gte: start, lt: end } },
+    orderBy: [{ opened_at: "desc" }, { session_id: "desc" }],
+    select: { session_id: true, status: true, opened_at: true, closed_at: true },
+  });
+}
+
 type StoredXReportSession = {
   session_id: number;
   x_report_generated_at: Date | null;

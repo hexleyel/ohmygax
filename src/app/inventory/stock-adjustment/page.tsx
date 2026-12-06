@@ -119,11 +119,6 @@ function StockAdjustmentPageView() {
       setError("Enter a positive whole-number quantity.");
       return;
     }
-    const available = selected.tier === "new" ? selected.product.new_stock_qty : selected.product.old_stock_qty;
-    if (mode === "DEDUCT" && Number(adjustment) > available) {
-      setError(`Deduction cannot exceed the selected tier's available quantity (${available}).`);
-      return;
-    }
     if (!reason.trim()) {
       setError("A reason is required for this adjustment.");
       return;

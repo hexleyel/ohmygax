@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import db from "@/lib/db";
 import { AuthError, requireAuth } from "@/lib/auth";
 import { serialize } from "@/lib/serialize";
-import { getUserDailyXReport, getLatestShiftXReportStatus, isUserLockedForToday } from "@/lib/cashierShift";
+import { getUserDailyXReport, getLatestShiftXReportStatus, getUserShiftOpenedToday, isUserLockedForToday, manilaDayBounds } from "@/lib/cashierShift";
 import { closeCashSession } from "@/lib/closeCashSession";
 
 export async function GET(req: NextRequest) {
@@ -14,7 +14,7 @@ export async function GET(req: NextRequest) {
       orderBy: { opened_at: "desc" },
     });
 
-    const [transactions, dailyReport, latestShiftReport] = await Promise.all([
+    const [transactions, dailyReport, latestShiftReport, shiftOpenedToday] = await Promise.all([
       openSession
         ? db.transaction.findMany({
             where: { session_id: openSession.session_id, voided: false },
@@ -23,6 +23,7 @@ export async function GET(req: NextRequest) {
         : Promise.resolve([]),
       getUserDailyXReport(session.user_id),
       getLatestShiftXReportStatus(session.user_id),
+      getUserShiftOpenedToday(session.user_id),
     ]);
 
     return NextResponse.json(serialize({
@@ -31,6 +32,8 @@ export async function GET(req: NextRequest) {
       transactions,
       lockedForToday: Boolean(dailyReport),
       dailyLock: dailyReport ? { date: dailyReport.date, sessionId: dailyReport.session.session_id, report: dailyReport.session.x_report_snapshot } : null,
+      shiftOpenedToday: Boolean(shiftOpenedToday),
+      todayShift: shiftOpenedToday,
       ...latestShiftReport,
     }));
   } catch (error) {
@@ -66,22 +69,28 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const existing = await db.cashSession.findFirst({
-      where: { user_id: session.user_id, status: "open" },
-    });
-    if (existing) {
-      return NextResponse.json({ error: "A shift is already open" }, { status: 400 });
-    }
+    const { start, end } = manilaDayBounds();
+    const result = await db.$transaction(async (tx) => {
+      // Serialize shift creation per user so two simultaneous requests cannot
+      // create two shifts for the same business day.
+      await tx.$queryRaw`SELECT user_id FROM users WHERE user_id = ${session.user_id} FOR UPDATE`;
+      const openedToday = await tx.cashSession.findFirst({
+        where: { user_id: session.user_id, opened_at: { gte: start, lt: end } },
+        select: { session_id: true },
+      });
+      if (openedToday) return { error: "A shift has already been opened today. Only one shift may be opened per business day." };
 
-    const created = await db.cashSession.create({
-      data: {
-        user_id: session.user_id,
-        beginning_balance,
-        status: "open",
-      },
-    });
+      const existing = await tx.cashSession.findFirst({ where: { user_id: session.user_id, status: "open" }, select: { session_id: true } });
+      if (existing) return { error: "A shift is already open" };
 
-    return NextResponse.json(serialize(created), { status: 201 });
+      const created = await tx.cashSession.create({
+        data: { user_id: session.user_id, beginning_balance, status: "open" },
+      });
+      return { created };
+    });
+    if ("error" in result) return NextResponse.json({ error: result.error }, { status: 409 });
+
+    return NextResponse.json(serialize(result.created), { status: 201 });
   } catch (error) {
     if (error instanceof AuthError) {
       return NextResponse.json({ error: error.message }, { status: error.status });

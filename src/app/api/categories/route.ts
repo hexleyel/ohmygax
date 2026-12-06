@@ -103,7 +103,7 @@ export async function POST(req: NextRequest) {
     await writeAuditLog(db, {
       user: session,
       action: "CATEGORY_CREATE",
-      module: "File Maintenance",
+      module: "Categories",
       details: `Created category ${category.name}`,
     });
 

@@ -43,7 +43,7 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
     await writeAuditLog(db, {
       user: session,
       action: status === "active" ? "USER_REACTIVATE" : "USER_DEACTIVATE",
-      module: "File Maintenance",
+      module: "User Management",
       details: `${status === "active" ? "Reactivated" : "Deactivated"} account for ${existing.full_name} (${existing.username})`,
     });
 

@@ -83,7 +83,7 @@ export async function POST(req: NextRequest) {
     await writeAuditLog(db, {
       user: session,
       action: "USER_CREATE",
-      module: "File Maintenance",
+      module: "User Management",
       details: `Created ${user.role} account for ${user.full_name} (${user.username})`,
     });
 

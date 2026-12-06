@@ -43,11 +43,11 @@ export async function updateDelivery(id: number, data: Record<string, any>) {
   return result;
 }
 
-export async function dispatchDelivery(id: number, emptyCylindersReturned: number, items: { item_id: number; qty: number; unitPrice: number }[]) {
+export async function dispatchDelivery(id: number, emptyCylindersReturned: number, items: { item_id: number; qty: number; unitPrice: number }[], discountIds: number[] = []) {
   const res = await fetch(`/api/deliveries/${id}/dispatch`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ empty_cylinders_returned: emptyCylindersReturned, items }),
+    body: JSON.stringify({ empty_cylinders_returned: emptyCylindersReturned, items, discount_ids: discountIds }),
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || "Failed to dispatch delivery");

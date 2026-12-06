@@ -75,7 +75,7 @@ export async function POST(req: NextRequest) {
     await writeAuditLog(db, {
       user: session,
       action: "SUPPLIER_CREATE",
-      module: "Supplier Management",
+      module: "Suppliers",
       details: `Created supplier ${supplier.name}`,
     });
 

@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import CurrencyInput from "@/components/CurrencyInput";
 import { createPortal } from "react-dom";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useSession } from "@/context/SessionContext";
 import { listCustomers } from "@/utils/api-services/customerService";
 import { listProducts } from "@/utils/api-services/productService";
 import {
@@ -22,6 +24,7 @@ import { CONTACT_NUMBER_HINT, isValidContactNumber, isValidPhMobile, PH_MOBILE_H
 import { calculateCartTotals, calculateVatAmount } from "@/lib/calc";
 import { isCylinderProduct as isLpgCylinderProduct } from "@/lib/productCategories";
 import { formatDateMDY, formatDateTimeMDY } from "@/lib/format";
+import { purchaseOrderBaseProductName, purchaseOrderVariantName } from "@/lib/purchaseOrderLineKey";
 
 type Delivery = {
   delivery_id: number;
@@ -55,8 +58,25 @@ type DeliveryLineInput = {
   product_family: string;
   variant_search: string;
   quantity: number;
+  quantityOverrideToken?: string;
   quantityTouched?: boolean;
   without_cylinder_qty: number;
+  unitPrice?: number;
+  unitPriceOverrideToken?: string;
+  unitPriceDraft?: string;
+};
+
+type DeliveryAuthorizationRequest =
+  | { type: "quantity"; source: "create" | "edit"; index: number; product: any; value: string; previous: number }
+  | { type: "unit_price"; source: "create" | "edit"; index: number; product: any; value: string; previous: string }
+  | { type: "discount"; source: "create" | "edit"; discount: CatalogDiscount; amount: string; action: "add" | "remove" };
+
+type DeliveryDiscountModalState = {
+  source: "create" | "edit";
+  discount: CatalogDiscount;
+  amount: string;
+  defaultAmount: number;
+  maxAmount: number;
 };
 
 function emptyDeliveryLine(): DeliveryLineInput {
@@ -64,7 +84,7 @@ function emptyDeliveryLine(): DeliveryLineInput {
 }
 
 function currentStockOf(product: any) {
-  return Math.max(0, Number(product?.old_stock_qty ?? product?.current_stock ?? 0) || 0);
+  return Number(product?.old_stock_qty ?? product?.current_stock ?? 0) || 0;
 }
 
 function reserveStockOf(product: any) {
@@ -72,16 +92,7 @@ function reserveStockOf(product: any) {
 }
 
 function deliveryStockIssue(lines: DeliveryLineInput[], products: any[]) {
-  for (const line of lines) {
-    if (!line.product_id || line.quantity <= 0) continue;
-    const product = products.find((entry) => entry.product_id === line.product_id);
-    if (!product) continue;
-    const currentStock = currentStockOf(product);
-    if (line.quantity > currentStock) {
-      const reserveStock = reserveStockOf(product);
-      return `${product.name}: Current Stock is ${currentStock} and Reserve Stock is ${reserveStock}. Transfer stock from Reserve Stock into Current Stock via Warehouse Stock Transfer before ordering this quantity.`;
-    }
-  }
+  void lines; void products;
   return "";
 }
 
@@ -94,16 +105,19 @@ function isValidDeliveryLine(line: DeliveryLineInput) {
 }
 
 function deliveryProductFamily(product: any): string {
-  if (isLpgCylinderProduct(product)) return "LPG";
-  const category = String(product?.category ?? "").trim();
-  return category ? category.replace(/[-_]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase()) : "Other";
+  return purchaseOrderBaseProductName({
+    category: String(product?.category ?? ""),
+    name: String(product?.name ?? ""),
+    uom: String(product?.uom ?? ""),
+  });
 }
 
 function deliveryProductVariantLabel(product: any) {
-  const size = String(product?.name ?? "").match(/\d+(?:\.\d+)?\s*(?:kg|m)\b/i)?.[0];
-  if (size) return size.replace(/\s+/g, "").toLowerCase();
-  if (String(product?.category ?? "").toLowerCase() === "cylinder" && String(product?.name ?? "").trim().toLowerCase() === "lpg") return "Cylinder";
-  return String(product?.uom ?? "").toLowerCase() === "pcs" ? "Pcs" : product?.uom ?? "";
+  return purchaseOrderVariantName({
+    category: String(product?.category ?? ""),
+    name: String(product?.name ?? ""),
+    uom: String(product?.uom ?? ""),
+  });
 }
 
 function todayInputDate() {
@@ -138,6 +152,8 @@ function sanitizeDigits(value: string) {
 }
 
 export default function DeliveryOrdersPage() {
+  const { user } = useSession();
+  const router = useRouter();
   const [deliveries, setDeliveries] = useState<Delivery[]>([]);
   const [loadError, setLoadError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -147,7 +163,21 @@ export default function DeliveryOrdersPage() {
   const [viewingDelivery, setViewingDelivery] = useState<Delivery | null>(null);
   const [cancelTarget, setCancelTarget] = useState<Delivery | null>(null);
   const [dispatchTarget, setDispatchTarget] = useState<Delivery | null>(null);
-  const [dispatchOverrides, setDispatchOverrides] = useState<{ qty: string; unitPrice: string }[]>([]);
+  const [dispatchDiscountIds, setDispatchDiscountIds] = useState<number[]>([]);
+  const [authorizationRequest, setAuthorizationRequest] = useState<DeliveryAuthorizationRequest | null>(null);
+  const [authorizationQueue, setAuthorizationQueue] = useState<DeliveryAuthorizationRequest[]>([]);
+  const authorizationResume = useRef<"create" | "edit" | null>(null);
+  const [authorizationPin, setAuthorizationPin] = useState("");
+  const [authorizationError, setAuthorizationError] = useState("");
+  const [authorizationBusy, setAuthorizationBusy] = useState(false);
+  const [discountAuthorizations, setDiscountAuthorizations] = useState<Record<number, string>>({});
+  const [editDiscountAuthorizations, setEditDiscountAuthorizations] = useState<Record<number, string>>({});
+  const [discountAmountOverrides, setDiscountAmountOverrides] = useState<Record<number, string>>({});
+  const [editDiscountAmountOverrides, setEditDiscountAmountOverrides] = useState<Record<number, string>>({});
+  const [discountModal, setDiscountModal] = useState<DeliveryDiscountModalState | null>(null);
+  const [discountModalPin, setDiscountModalPin] = useState("");
+  const [discountModalError, setDiscountModalError] = useState("");
+  const [discountModalBusy, setDiscountModalBusy] = useState(false);
   const [dispatchEmptyCylinders, setDispatchEmptyCylinders] = useState("0");
   const [receiptTarget, setReceiptTarget] = useState<{ delivery: Delivery; emptyCylindersReturned: number; dispatchedAt: string } | null>(null);
   const [completionTarget, setCompletionTarget] = useState<Delivery | null>(null);
@@ -245,6 +275,12 @@ export default function DeliveryOrdersPage() {
   }, []);
 
   useEffect(() => {
+    if (user?.role === "cashier" && hasOpenShift === false) {
+      router.replace("/transactions/cash-management");
+    }
+  }, [hasOpenShift, router, user?.role]);
+
+  useEffect(() => {
     if (suppressAutoAppend.current) {
       suppressAutoAppend.current = false;
       return;
@@ -289,6 +325,19 @@ export default function DeliveryOrdersPage() {
     .map((id) => activeDiscounts.find((discount) => discount.discount_id === id))
     .filter((discount): discount is CatalogDiscount => Boolean(discount));
   const editAvailableDiscounts = activeDiscounts.filter((discount) => !editSelectedDiscountIds.includes(discount.discount_id));
+  const deliveryLpgUnits = items.reduce((sum, line) => sum + (isCylinderProduct(products.find((product) => product.product_id === line.product_id)) ? Number(line.quantity) || 0 : 0), 0);
+  const editLpgUnits = editItems.reduce((sum, line) => sum + (isCylinderProduct(products.find((product) => product.product_id === line.product_id)) ? Number(line.quantity) || 0 : 0), 0);
+
+  useEffect(() => {
+    setSelectedDiscountIds((current) => current.filter((id) => {
+      const discount = activeDiscounts.find((entry) => entry.discount_id === id);
+      return Boolean(discount && (!discount.threshold_units || deliveryLpgUnits >= discount.threshold_units));
+    }));
+    setEditSelectedDiscountIds((current) => current.filter((id) => {
+      const discount = activeDiscounts.find((entry) => entry.discount_id === id);
+      return Boolean(discount && (!discount.threshold_units || editLpgUnits >= discount.threshold_units));
+    }));
+  }, [deliveryLpgUnits, editLpgUnits, discounts]);
 
   function catalogDiscountInputs(selection: CatalogDiscount[]) {
     return selection.map((discount) => ({ ...discount, value: Number(discount.value) }));
@@ -298,15 +347,67 @@ export default function DeliveryOrdersPage() {
     return lines.some((line) => line.product_id > 0 && isCylinderProduct(products.find((product) => product.product_id === line.product_id)));
   }
 
-  function lineTotals(lines: DeliveryLineInput[], selection: CatalogDiscount[]) {
+  function lineTotals(lines: DeliveryLineInput[], selection: CatalogDiscount[], discountAmountOverrides?: Record<number, number>) {
     return calculateCartTotals(lines.filter((line) => line.product_id > 0).map((line) => {
       const product = products.find((entry) => entry.product_id === line.product_id);
       return {
         quantity: Number(line.quantity) || 0,
-        unitPrice: Number(product?.selling_price || 0),
+        unitPrice: Number(line.unitPrice ?? product?.selling_price ?? 0),
         cylinderEligible: isCylinderProduct(product),
       };
-    }), { vatRate, cylinderFee: 0, catalogDiscounts: catalogDiscountInputs(selection) });
+    }), { vatRate, cylinderFee: 0, catalogDiscounts: catalogDiscountInputs(selection), discountAmountOverrides });
+  }
+
+  async function confirmDeliveryAuthorization() {
+    if (!authorizationRequest) return;
+    const request = authorizationRequest;
+    const enteredValue = Number(request.type === "discount" ? request.amount : request.value);
+    if (request.type === "quantity" && (!Number.isInteger(enteredValue) || enteredValue < 1)) { setAuthorizationError("Enter a positive whole-number quantity."); return; }
+    if (request.type === "unit_price" && (!Number.isFinite(enteredValue) || enteredValue <= 0 || Math.round(enteredValue * 100) !== enteredValue * 100)) { setAuthorizationError("Enter a positive unit price with no more than two decimal places."); return; }
+    if (request.type === "discount" && (!Number.isFinite(enteredValue) || enteredValue < 0 || Math.round(enteredValue * 100) !== enteredValue * 100)) { setAuthorizationError("Enter a non-negative discount amount with no more than two decimal places."); return; }
+    setAuthorizationBusy(true);
+    setAuthorizationError("");
+    try {
+      const body = request.type === "discount"
+        ? { pin: authorizationPin, override_type: "discount", discount_id: request.discount.discount_id, amount: Number(request.amount) }
+        : { pin: authorizationPin, product_id: request.product.product_id, override_type: request.type, ...(request.type === "quantity" ? { quantity: Number(request.value) } : { unit_price: Number(request.value) }) };
+      const response = await fetch("/api/auth/verify-admin-pin", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || "Could not authorize this override.");
+      const authorization = String(data.authorization || "");
+      if (!authorization) throw new Error("The server did not return an authorization token.");
+      if (request.type === "quantity") {
+        const setter = request.source === "create" ? setItems : setEditItems;
+        setter((current) => current.map((entry, i) => i === request.index ? { ...entry, quantity: Number(request.value), quantityTouched: true, quantityOverrideToken: authorization, without_cylinder_qty: Math.min(entry.without_cylinder_qty, Number(request.value)) } : entry));
+      } else if (request.type === "unit_price") {
+        const setter = request.source === "create" ? setItems : setEditItems;
+        setter((current) => current.map((entry, i) => i === request.index ? { ...entry, unitPrice: Number(request.value), unitPriceOverrideToken: authorization, unitPriceDraft: undefined } : entry));
+      } else {
+        const setTokens = request.source === "create" ? setDiscountAuthorizations : setEditDiscountAuthorizations;
+        const setAmounts = request.source === "create" ? setDiscountAmountOverrides : setEditDiscountAmountOverrides;
+        setTokens((current) => {
+          const next = { ...current };
+          if (request.action === "add") next[request.discount.discount_id] = authorization;
+          else delete next[request.discount.discount_id];
+          return next;
+        });
+        setAmounts((current) => ({ ...current, [request.discount.discount_id]: Number(request.amount).toFixed(2) }));
+      }
+      setAuthorizationPin("");
+      const remaining = authorizationQueue.slice(1);
+      setAuthorizationQueue(remaining);
+      setAuthorizationRequest(remaining[0] ?? null);
+      if (remaining.length === 0) {
+        const resume = authorizationResume.current;
+        authorizationResume.current = null;
+        if (resume === "create") setConfirmOpen(true);
+        else if (resume === "edit") setEditConfirmOpen(true);
+      }
+    } catch (error) {
+      setAuthorizationError(error instanceof Error ? error.message : "Could not authorize this override.");
+    } finally {
+      setAuthorizationBusy(false);
+    }
   }
 
   function appliedDiscountLabel(discount: Pick<AppliedDeliveryDiscount, "name" | "type" | "value">) {
@@ -343,9 +444,151 @@ export default function DeliveryOrdersPage() {
         product_search: family,
         variant_search: product ? deliveryProductVariantLabel(product) : "",
         without_cylinder_qty: 0,
+        unitPrice: Number(product?.selling_price || 0),
+        unitPriceOverrideToken: undefined,
+        unitPriceDraft: undefined,
       } : item,
     ));
     setActiveVariantLine(null);
+  }
+
+  function handleLineQuantityChange(source: "create" | "edit", index: number, quantity: number) {
+    const setter = source === "create" ? setItems : setEditItems;
+    const lines = source === "create" ? items : editItems;
+    const line = lines[index];
+    const product = products.find((entry) => entry.product_id === line?.product_id);
+    if (product && quantity > 0 && Number.isInteger(quantity) && quantity > currentStockOf(product)) {
+      authorizationResume.current = null;
+      setAuthorizationQueue([]);
+      setAuthorizationRequest({ type: "quantity", source, index, product, value: String(quantity), previous: line.quantity });
+      setAuthorizationPin("");
+      setAuthorizationError("");
+      return;
+    }
+    setter((current) => current.map((entry, i) => i === index ? { ...entry, quantity, quantityTouched: true, quantityOverrideToken: undefined, without_cylinder_qty: 0 } : entry));
+  }
+
+  function handleUnitPriceDraftChange(source: "create" | "edit", index: number, value: string) {
+    const setter = source === "create" ? setItems : setEditItems;
+    const lines = source === "create" ? items : editItems;
+    const line = lines[index];
+    const product = products.find((entry) => entry.product_id === line?.product_id);
+    if (!line || !product) return;
+    const parsed = Number(value);
+    const catalogPrice = Number(product.selling_price || 0);
+    if (value.trim() && Number.isFinite(parsed) && parsed > 0 && Math.round(parsed * 100) === parsed * 100) {
+      if (Math.round(parsed * 100) === Math.round(catalogPrice * 100)) {
+        setter((current) => current.map((entry, i) => i === index ? { ...entry, unitPrice: catalogPrice, unitPriceOverrideToken: undefined, unitPriceDraft: undefined } : entry));
+        return;
+      }
+      setter((current) => current.map((entry, i) => i === index ? { ...entry, unitPriceDraft: value } : entry));
+      authorizationResume.current = null;
+      setAuthorizationQueue([]);
+      setAuthorizationRequest({ type: "unit_price", source, index, product, value: parsed.toFixed(2), previous: Number(line.unitPrice ?? catalogPrice).toFixed(2) });
+      setAuthorizationPin("");
+      setAuthorizationError("");
+      return;
+    }
+    setter((current) => current.map((entry, i) => i === index ? { ...entry, unitPriceDraft: value } : entry));
+  }
+
+  function handleUnitPriceBlur(source: "create" | "edit", index: number) {
+    const lines = source === "create" ? items : editItems;
+    const line = lines[index];
+    const product = products.find((entry) => entry.product_id === line?.product_id);
+    if (!line || !product || line.unitPriceDraft === undefined || authorizationRequest?.type === "unit_price") return;
+    const draft = line.unitPriceDraft.trim();
+    const parsed = Number(draft);
+    const setter = source === "create" ? setItems : setEditItems;
+    if (!draft || !Number.isFinite(parsed) || parsed <= 0 || Math.round(parsed * 100) !== parsed * 100) {
+      setter((current) => current.map((entry, i) => i === index ? { ...entry, unitPriceDraft: undefined } : entry));
+      return;
+    }
+    const catalogPrice = Number(product.selling_price || 0);
+    if (Math.round(parsed * 100) === Math.round(catalogPrice * 100)) {
+      setter((current) => current.map((entry, i) => i === index ? { ...entry, unitPrice: catalogPrice, unitPriceOverrideToken: undefined, unitPriceDraft: undefined } : entry));
+      return;
+    }
+    setAuthorizationRequest({ type: "unit_price", source, index, product, value: parsed.toFixed(2), previous: Number(line.unitPrice ?? catalogPrice).toFixed(2) });
+    setAuthorizationPin("");
+    setAuthorizationError("");
+  }
+
+  function requestDiscountAuthorization(source: "create" | "edit", discount: CatalogDiscount, action: "add" | "remove") {
+    const setIds = source === "create" ? setSelectedDiscountIds : setEditSelectedDiscountIds;
+    const setTokens = source === "create" ? setDiscountAuthorizations : setEditDiscountAuthorizations;
+    setIds((current) => action === "add"
+      ? current.includes(discount.discount_id) ? current : [...current, discount.discount_id]
+      : current.filter((id) => id !== discount.discount_id));
+    if (action === "remove") {
+      setTokens((current) => { const next = { ...current }; delete next[discount.discount_id]; return next; });
+      const setAmounts = source === "create" ? setDiscountAmountOverrides : setEditDiscountAmountOverrides;
+      setAmounts((current) => { const next = { ...current }; delete next[discount.discount_id]; return next; });
+    }
+  }
+
+  function openDeliveryDiscountModal(source: "create" | "edit", discount: CatalogDiscount) {
+    const lines = source === "create" ? items : editItems;
+    const existingSelection = source === "create" ? selectedDiscounts : editSelectedDiscounts;
+    const amountOverrides = source === "create" ? discountAmountOverrides : editDiscountAmountOverrides;
+    const selection = [...existingSelection, discount];
+    const totals = lineTotals(lines, selection);
+    const applied = totals.appliedDiscounts.find((entry) => entry.discount_id === discount.discount_id)?.amount ?? 0;
+    const currentTotals = lineTotals(lines, selection, Object.fromEntries(Object.entries(amountOverrides).map(([id, amount]) => [Number(id), Number(amount)])));
+    const targetIndex = currentTotals.appliedDiscounts.findIndex((entry) => entry.discount_id === discount.discount_id);
+    const lpgBase = lines.reduce((sum, line) => {
+      const product = products.find((entry) => entry.product_id === line.product_id);
+      return sum + (isCylinderProduct(product) ? (Number(line.quantity) || 0) * Number(line.unitPrice ?? product?.selling_price ?? 0) : 0);
+    }, 0);
+    const maxAmount = Math.max(0, lpgBase - currentTotals.appliedDiscounts.slice(0, targetIndex).reduce((sum, entry) => sum + entry.amount, 0));
+    setDiscountModal({ source, discount, amount: applied.toFixed(2), defaultAmount: applied, maxAmount });
+    setDiscountModalPin("");
+    setDiscountModalError("");
+  }
+
+  function closeDeliveryDiscountModal() {
+    if (discountModalBusy) return;
+    setDiscountModal(null);
+    setDiscountModalPin("");
+    setDiscountModalError("");
+  }
+
+  async function applyDeliveryDiscountModal() {
+    if (!discountModal) return;
+    const amount = Number(discountModal.amount);
+    if (!Number.isFinite(amount) || amount < 0 || amount > discountModal.maxAmount || Math.round(amount * 100) !== amount * 100) {
+      setDiscountModalError("Enter a discount amount within the eligible LPG amount, with up to two decimal places.");
+      return;
+    }
+    if (!/^\d{6}$/.test(discountModalPin)) {
+      setDiscountModalError("Enter the 6-digit Administrator PIN to apply this discount.");
+      return;
+    }
+    setDiscountModalBusy(true);
+    setDiscountModalError("");
+    try {
+      const response = await fetch("/api/auth/verify-admin-pin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin: discountModalPin, override_type: "discount", discount_id: discountModal.discount.discount_id, amount }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || "Could not authorize the discount adjustment.");
+      const authorization = String(data.authorization || "");
+      if (!authorization) throw new Error("The server did not return a discount authorization.");
+      const setIds = discountModal.source === "create" ? setSelectedDiscountIds : setEditSelectedDiscountIds;
+      const setTokens = discountModal.source === "create" ? setDiscountAuthorizations : setEditDiscountAuthorizations;
+      const setAmounts = discountModal.source === "create" ? setDiscountAmountOverrides : setEditDiscountAmountOverrides;
+      setIds((current) => current.includes(discountModal.discount.discount_id) ? current : [...current, discountModal.discount.discount_id]);
+      setTokens((current) => ({ ...current, [discountModal.discount.discount_id]: authorization }));
+      setAmounts((current) => ({ ...current, [discountModal.discount.discount_id]: amount.toFixed(2) }));
+      setDiscountModal(null);
+      setDiscountModalPin("");
+    } catch (error) {
+      setDiscountModalError(error instanceof Error ? error.message : "Unable to authorize the discount adjustment.");
+    } finally {
+      setDiscountModalBusy(false);
+    }
   }
 
   function selectProductFamily(index: number, family: string, edit = false) {
@@ -359,6 +602,9 @@ export default function DeliveryOrdersPage() {
       product_search: family,
       variant_search: "",
       without_cylinder_qty: 0,
+      unitPrice: undefined,
+      unitPriceOverrideToken: undefined,
+      unitPriceDraft: undefined,
     } : line));
     if (edit) {
       setActiveEditProductLine(null);
@@ -384,7 +630,7 @@ export default function DeliveryOrdersPage() {
     if (!edit) suppressAutoAppend.current = false;
     const update = edit ? setEditItems : setItems;
     update((current) => current.map((line, i) => i === index
-      ? { ...line, product_id: 0, product_family: "", product_search: search, variant_search: "", without_cylinder_qty: 0 }
+      ? { ...line, product_id: 0, product_family: "", product_search: search, variant_search: "", without_cylinder_qty: 0, unitPrice: undefined, unitPriceOverrideToken: undefined, unitPriceDraft: undefined }
       : line));
     if (edit) setActiveEditProductLine(index);
     else setActiveProductLine(index);
@@ -394,7 +640,7 @@ export default function DeliveryOrdersPage() {
     if (!edit) suppressAutoAppend.current = false;
     const update = edit ? setEditItems : setItems;
     update((current) => current.map((line, i) => i === index
-      ? { ...line, product_id: 0, variant_search: search, without_cylinder_qty: 0 }
+      ? { ...line, product_id: 0, variant_search: search, without_cylinder_qty: 0, unitPrice: undefined, unitPriceOverrideToken: undefined, unitPriceDraft: undefined }
       : line));
     if (edit) setActiveEditVariantLine(index);
     else setActiveVariantLine(index);
@@ -415,12 +661,17 @@ export default function DeliveryOrdersPage() {
         variant_search: deliveryProductVariantLabel(product),
         quantity: item.quantity,
         without_cylinder_qty: 0,
+      unitPrice: Number(item.unit_price ?? product.selling_price ?? 0),
       };
     }));
     setEditPaymentMethod(delivery.payment_method === "gcash" ? "gcash" : "cod");
     setEditSelectedDiscountIds((delivery.appliedDiscounts ?? [])
       .map((discount) => discount.discount_id)
       .filter((id): id is number => id !== null && activeDiscounts.some((discount) => discount.discount_id === id)));
+    setEditDiscountAuthorizations({});
+    setEditDiscountAmountOverrides(Object.fromEntries((delivery.appliedDiscounts ?? [])
+      .filter((discount) => discount.discount_id !== null)
+      .map((discount) => [discount.discount_id!, Number(discount.amount).toFixed(2)])));
     setEditDiscountChoice("");
     setEditGcashMobile(delivery.gcash_mobile ?? "");
     setEditGcashReference(delivery.gcash_reference ?? "");
@@ -442,6 +693,9 @@ export default function DeliveryOrdersPage() {
       product_search: family,
       variant_search: product ? deliveryProductVariantLabel(product) : "",
       without_cylinder_qty: 0,
+      unitPrice: Number(product?.selling_price || 0),
+      unitPriceOverrideToken: undefined,
+      unitPriceDraft: undefined,
     } : item));
     setActiveEditVariantLine(null);
   }
@@ -449,6 +703,7 @@ export default function DeliveryOrdersPage() {
   async function handleEditSubmit(e?: React.FormEvent) {
     e?.preventDefault();
     if (!editingDelivery) return;
+    if (authorizationRequest || editItems.some((item) => item.unitPriceDraft !== undefined)) return;
     if (dailyShiftLock) {
       setEditError(`Your shift ended for today (${formatDateMDY(dailyShiftLock)}). Delivery operations reset tomorrow.`);
       return;
@@ -465,7 +720,7 @@ export default function DeliveryOrdersPage() {
       return;
     }
     if (e) {
-      setEditConfirmOpen(true);
+      startAuthorizationFlow("edit", collectAuthorizationRequests("edit"));
       return;
     }
     setEditSaving(true);
@@ -482,9 +737,14 @@ export default function DeliveryOrdersPage() {
         gcashMobileNumber: editPaymentMethod === "gcash" ? editGcashMobile : undefined,
         gcashReferenceNumber: editPaymentMethod === "gcash" ? editGcashReference : undefined,
         discount_ids: editSelectedDiscountIds,
+        discount_authorizations: editDiscountAuthorizations,
+        discount_amount_overrides: editDiscountAmountOverrides,
         items: editItems.map((item) => ({
           product_id: item.product_id,
           quantity: item.quantity,
+          quantity_override_token: item.quantityOverrideToken,
+          price: Number(item.unitPrice ?? products.find((product) => product.product_id === item.product_id)?.selling_price ?? 0),
+          unit_price_override_token: item.unitPriceOverrideToken,
           without_cylinder_qty: item.without_cylinder_qty,
           withoutCylinderQty: item.without_cylinder_qty,
           withoutCylinder: item.without_cylinder_qty > 0,
@@ -504,13 +764,13 @@ export default function DeliveryOrdersPage() {
 
   const editItemsSubtotal = editItems.reduce((sum, item) => {
     const product = products.find((p) => p.product_id === item.product_id);
-    return sum + Number(item.quantity || 0) * Number(product?.selling_price || 0);
+    return sum + Number(item.quantity || 0) * Number(item.unitPrice ?? product?.selling_price ?? 0);
   }, 0);
   const editCylinderFeeTotal = editItems.reduce((sum, item) => {
     const product = products.find((p) => p.product_id === item.product_id);
     return sum + (isCylinderProduct(product) ? Math.min(item.without_cylinder_qty || 0, item.quantity) * cylinderFee : 0);
   }, 0);
-  const editCartTotals = lineTotals(editItems, editSelectedDiscounts);
+  const editCartTotals = lineTotals(editItems, editSelectedDiscounts, Object.fromEntries(Object.entries(editDiscountAmountOverrides).map(([id, amount]) => [Number(id), Number(amount)])));
   const editVatAmount = editCartTotals.vatAmount;
   const editDiscountAmount = editCartTotals.discountAmount;
   const editDeliveryFeeTotal = deliveryFeeFor(editItems);
@@ -519,21 +779,69 @@ export default function DeliveryOrdersPage() {
 
   const deliveryItemsSubtotal = items.reduce((sum, item) => {
     const product = products.find((p) => p.product_id === item.product_id);
-    return sum + Number(item.quantity || 0) * Number(product?.selling_price || 0);
+    return sum + Number(item.quantity || 0) * Number(item.unitPrice ?? product?.selling_price ?? 0);
   }, 0);
   const deliveryCylinderFeeTotal = items.reduce((sum, item) => {
     const product = products.find((p) => p.product_id === item.product_id);
     return sum + (isCylinderProduct(product) ? Math.min(item.without_cylinder_qty || 0, item.quantity) * cylinderFee : 0);
   }, 0);
-  const deliveryCartTotals = lineTotals(items, selectedDiscounts);
+  const deliveryCartTotals = lineTotals(items, selectedDiscounts, Object.fromEntries(Object.entries(discountAmountOverrides).map(([id, amount]) => [Number(id), Number(amount)])));
   const deliveryVatAmount = deliveryCartTotals.vatAmount;
   const deliveryDiscountAmount = deliveryCartTotals.discountAmount;
   const deliveryFeeTotal = deliveryFeeFor(items);
   const additionalFeeTotal = additionalFeeFor(items);
   const deliveryTotal = deliveryItemsSubtotal + deliveryCylinderFeeTotal + deliveryFeeTotal + additionalFeeTotal - deliveryDiscountAmount;
 
+  function collectAuthorizationRequests(action: "create" | "edit"): DeliveryAuthorizationRequest[] {
+    const lines = action === "create" ? items : editItems;
+    const ids = action === "create" ? selectedDiscountIds : editSelectedDiscountIds;
+    const tokens = action === "create" ? discountAuthorizations : editDiscountAuthorizations;
+    const existingIds = new Set((editingDelivery?.appliedDiscounts ?? []).map((discount) => discount.discount_id).filter((id): id is number => id !== null));
+    const requests: DeliveryAuthorizationRequest[] = [];
+    for (const [index, line] of lines.entries()) {
+      const product = products.find((entry) => entry.product_id === line.product_id);
+      if (product && line.quantity > currentStockOf(product) && !line.quantityOverrideToken) requests.push({ type: "quantity", source: action, index, product, value: String(line.quantity), previous: line.quantity });
+    }
+    const selection = ids.flatMap((id) => activeDiscounts.find((discount) => discount.discount_id === id) ?? []);
+    const overrides = action === "create" ? discountAmountOverrides : editDiscountAmountOverrides;
+    const totals = lineTotals(lines, selection, Object.fromEntries(Object.entries(overrides).map(([id, amount]) => [Number(id), Number(amount)])));
+    for (const discount of selection) {
+      if ((action === "create" || !existingIds.has(discount.discount_id)) && !tokens[discount.discount_id]) {
+        const amount = totals.appliedDiscounts.find((line) => line.discount_id === discount.discount_id)?.amount ?? 0;
+        requests.push({ type: "discount", source: action, discount, amount: (overrides[discount.discount_id] ?? amount.toFixed(2)).toString(), action: "add" });
+      }
+    }
+    return requests;
+  }
+
+  function startAuthorizationFlow(action: "create" | "edit", requests: DeliveryAuthorizationRequest[]) {
+    if (!requests.length) {
+      if (action === "create") setConfirmOpen(true);
+      else setEditConfirmOpen(true);
+      return;
+    }
+    authorizationResume.current = action;
+    setAuthorizationQueue(requests);
+    setAuthorizationRequest(requests[0]);
+    setAuthorizationPin("");
+    setAuthorizationError("");
+  }
+
+  function cancelAuthorizationFlow() {
+    if (authorizationRequest?.type === "unit_price") {
+      const setter = authorizationRequest.source === "create" ? setItems : setEditItems;
+      setter((current) => current.map((entry, i) => i === authorizationRequest.index ? { ...entry, unitPriceDraft: undefined } : entry));
+    }
+    authorizationResume.current = null;
+    setAuthorizationQueue([]);
+    setAuthorizationRequest(null);
+    setAuthorizationPin("");
+    setAuthorizationError("");
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (authorizationRequest || items.some((item) => item.unitPriceDraft !== undefined)) return;
     setDeliveryError("");
     if (hasOpenShift !== true || dailyShiftLock) {
       setDeliveryError("Cannot create delivery while the shift is closed. Please open a shift first.");
@@ -563,7 +871,7 @@ export default function DeliveryOrdersPage() {
       setDeliveryError(PH_MOBILE_HINT);
       return;
     }
-    setConfirmOpen(true);
+    startAuthorizationFlow("create", collectAuthorizationRequests("create"));
   }
 
   async function confirmCreate() {
@@ -593,11 +901,15 @@ export default function DeliveryOrdersPage() {
       gcashMobileNumber: paymentMethod === "gcash" ? gcashMobile : undefined,
       gcashReferenceNumber: paymentMethod === "gcash" ? gcashReference : undefined,
       discount_ids: selectedDiscountIds,
+      discount_authorizations: discountAuthorizations,
+      discount_amount_overrides: discountAmountOverrides,
       items: items.filter(isValidDeliveryLine).map((item) => ({
         product_id: item.product_id,
         quantity: item.quantity,
+        quantity_override_token: item.quantityOverrideToken,
         productId: item.product_id,
-        price: Number(products.find((product) => product.product_id === item.product_id)?.selling_price || 0),
+        price: Number(item.unitPrice ?? products.find((product) => product.product_id === item.product_id)?.selling_price ?? 0),
+        unit_price_override_token: item.unitPriceOverrideToken,
         withoutCylinderQty: item.without_cylinder_qty,
         withoutCylinderCount: item.without_cylinder_qty,
         withoutCylinder: item.without_cylinder_qty,
@@ -614,6 +926,8 @@ export default function DeliveryOrdersPage() {
     setGcashMobile("");
     setGcashReference("");
     setSelectedDiscountIds([]);
+    setDiscountAuthorizations({});
+    setDiscountAmountOverrides({});
     setDiscountChoice("");
     setDeliveryError("");
     setItems([emptyDeliveryLine()]);
@@ -630,7 +944,7 @@ export default function DeliveryOrdersPage() {
     setBusyId(id);
     try {
       let actionResult: unknown;
-      if (action === "dispatch" && dispatchItems) actionResult = await dispatchDelivery(id, dispatchedEmptyCylinders, dispatchItems);
+      if (action === "dispatch" && dispatchItems) actionResult = await dispatchDelivery(id, dispatchedEmptyCylinders, dispatchItems, dispatchDiscountIds);
       if (action === "complete" && completion) actionResult = await completeDelivery(id, completion);
       if (action === "cancel") await cancelDelivery(id);
       const nextStatus = action === "dispatch" ? "in_transit" : action === "complete" ? "completed" : "cancelled";
@@ -679,15 +993,18 @@ export default function DeliveryOrdersPage() {
     const product = products.find((entry) => entry.product_id === item.product_id) || item.product;
     return sum + (isCylinderProduct(product) ? item.quantity : 0);
   }, 0) || 0;
-  const dispatchItemValues = (dispatchTarget?.items || []).map((item, index) => ({
+  const dispatchItemValues = (dispatchTarget?.items || []).map((item) => ({
     item,
-    qty: Number(dispatchOverrides[index]?.qty ?? item.quantity),
-    unitPrice: Number(dispatchOverrides[index]?.unitPrice ?? item.product.selling_price ?? 0),
+    qty: Number(item.quantity),
+    unitPrice: Number(item.unit_price ?? item.product.selling_price ?? 0),
   }));
   const dispatchCylinderCount = dispatchItemValues.reduce((sum, { item, qty }) => {
     const product = products.find((entry) => entry.product_id === item.product_id) || item.product;
     return sum + (isCylinderProduct(product) ? (Number.isFinite(qty) ? qty : 0) : 0);
   }, 0);
+  useEffect(() => {
+    if (dispatchTarget) setDispatchEmptyCylinders(String(dispatchCylinderCount));
+  }, [dispatchTarget?.delivery_id, dispatchCylinderCount]);
   const dispatchReturnedCount = Number.isInteger(Number(dispatchEmptyCylinders)) && Number(dispatchEmptyCylinders) > 0
     ? Math.min(Number(dispatchEmptyCylinders), dispatchCylinderCount)
     : 0;
@@ -699,7 +1016,9 @@ export default function DeliveryOrdersPage() {
     return returned;
   });
   const dispatchSubtotal = dispatchItemValues.reduce((sum, { qty, unitPrice }) => sum + (Number.isFinite(qty) ? qty : 0) * (Number.isFinite(unitPrice) ? unitPrice : 0), 0);
-  const dispatchDiscount = Number(dispatchTarget?.discount_amount || 0);
+  const dispatchSelectedDiscounts = dispatchDiscountIds.map((id) => activeDiscounts.find((discount) => discount.discount_id === id)).filter((discount): discount is CatalogDiscount => Boolean(discount));
+  const dispatchCartTotals = calculateCartTotals(dispatchItemValues.map(({ item, qty, unitPrice }) => ({ quantity: qty || 0, unitPrice: unitPrice || 0, cylinderEligible: isCylinderProduct(products.find((entry) => entry.product_id === item.product_id) || item.product) })), { vatRate, cylinderFee: 0, catalogDiscounts: catalogDiscountInputs(dispatchSelectedDiscounts) });
+  const dispatchDiscount = dispatchCartTotals.discountAmount;
   const dispatchCylinderFee = Number((Math.max(0, dispatchCylinderCount - dispatchReturnedCount) * cylinderFee).toFixed(2));
   const dispatchDeliveryFee = dispatchItemValues.reduce((sum, { item, qty }) => {
     const product = products.find((entry) => entry.product_id === item.product_id) || item.product;
@@ -720,7 +1039,7 @@ export default function DeliveryOrdersPage() {
   const completionReturnError = completionHasCylinders && Number(emptyCylindersReturned) > completionCylinderCount
     ? `Returned cylinders cannot exceed ordered quantity (${completionCylinderCount})`
     : "";
-  const completionSubtotal = completionTarget?.items.reduce((sum, item) => sum + Number(item.product.selling_price || 0) * item.quantity, 0) || 0;
+  const completionSubtotal = completionTarget?.items.reduce((sum, item) => sum + Number(item.unit_price ?? item.product.selling_price ?? 0) * item.quantity, 0) || 0;
   const completionDiscount = Number(completionTarget?.discount_amount || 0);
   const completionCylinderFee = Number((Math.max(0, completionCylinderCount - completionReturnedCount) * cylinderFee).toFixed(2));
   const completionDeliveryFee = completionTarget?.items.reduce((sum, item) => {
@@ -735,7 +1054,7 @@ export default function DeliveryOrdersPage() {
   const completionChange = Math.max(0, completionPayment - completionTotalDue);
   const completionShort = Math.max(0, completionTotalDue - completionPayment);
   const receiptItems = receiptTarget?.delivery.items || [];
-  const receiptSubtotal = receiptItems.reduce((sum, item) => sum + Number(item.product.selling_price || 0) * item.quantity, 0);
+  const receiptSubtotal = receiptItems.reduce((sum, item) => sum + Number(item.unit_price ?? item.product.selling_price ?? 0) * item.quantity, 0);
   const receiptCylinderFee = receiptItems.reduce((sum, item) => sum + Number(item.cylinder_fee || 0), 0);
   const receiptDiscount = Number(receiptTarget?.delivery.discount_amount || 0);
 
@@ -766,15 +1085,6 @@ export default function DeliveryOrdersPage() {
       setDeliveryError("Enter a positive whole-number quantity and a valid non-negative unit price for each item.");
       return;
     }
-    const stockIssue = deliveryStockIssue(dispatchItemValues.map(({ item, qty }) => ({
-      product_id: item.product_id,
-      product_search: "",
-      product_family: "",
-      variant_search: "",
-      quantity: qty,
-      without_cylinder_qty: 0,
-    })), products);
-    if (stockIssue) { setDeliveryError(stockIssue); return; }
     const dispatched = await handleAction(original.delivery_id, "dispatch", undefined, returnedCount, dispatchItemValues.map(({ item, qty, unitPrice }) => ({ item_id: item.id, qty, unitPrice })));
     if (dispatched) {
       const delivery = typeof dispatched === "object" ? dispatched as Delivery : { ...original, status: "in_transit" };
@@ -789,6 +1099,10 @@ export default function DeliveryOrdersPage() {
   useEffect(() => {
     if (currentPage > totalPages) setCurrentPage(totalPages);
   }, [currentPage, totalPages]);
+
+  if (user?.role === "cashier" && hasOpenShift !== true) {
+    return <div className="p-6 text-sm text-slate-600">A cashier shift is required. Redirecting to Cash Management…</div>;
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 p-6 text-slate-900">
@@ -927,7 +1241,9 @@ export default function DeliveryOrdersPage() {
             onProductFamilySelect={(index, family) => selectProductFamily(index, family)}
             onVariantSearch={(index, search) => searchItemVariant(index, search)}
             onVariantSelect={(index, productId) => selectProduct(index, productId)}
-            onQuantityChange={(index, quantity) => { suppressAutoAppend.current = false; setItems((current) => current.map((line, i) => i === index ? { ...line, quantity, quantityTouched: true } : line)); }}
+            onQuantityChange={(index, quantity) => { suppressAutoAppend.current = false; handleLineQuantityChange("create", index, quantity); }}
+            onUnitPriceChange={(index, value) => handleUnitPriceDraftChange("create", index, value)}
+            onUnitPriceBlur={(index) => handleUnitPriceBlur("create", index)}
             onRemove={removeItemLine}
           />
           {duplicateWarning ? (
@@ -983,21 +1299,20 @@ export default function DeliveryOrdersPage() {
               <span className="mb-1 block text-sm font-medium text-gray-700">Discount</span>
               <select value={discountChoice} onChange={(event) => {
                 const id = Number(event.target.value);
-                if (id && availableDiscounts.some((discount) => discount.discount_id === id)) {
-                  setSelectedDiscountIds((current) => [...current, id]);
-                }
+                const discount = availableDiscounts.find((entry) => entry.discount_id === id);
+                if (discount) openDeliveryDiscountModal("create", discount);
                 setDiscountChoice("");
               }} disabled={!hasLpgLines(items) || availableDiscounts.length === 0} className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm disabled:bg-slate-50">
                 <option value="">{availableDiscounts.length ? "Select a discount (no discount selected)" : "No more discounts available"}</option>
-                {availableDiscounts.map((discount) => <option key={discount.discount_id} value={discount.discount_id}>{discount.name} ({discount.type === "PERCENTAGE" ? `${discount.value}%` : formatPeso(Number(discount.value))})</option>)}
+                {availableDiscounts.map((discount) => { const eligible = !discount.threshold_units || deliveryLpgUnits >= discount.threshold_units; return <option key={discount.discount_id} value={discount.discount_id} disabled={!eligible}>{discount.name} ({discount.type === "PERCENTAGE" ? `${discount.value}%` : formatPeso(Number(discount.value))}){eligible ? "" : ` — requires ${discount.threshold_units} LPG units`}</option>; })}
               </select>
             </label>
-            {!hasLpgLines(items) ? <p className="-mt-2 text-xs text-slate-500">Discounts apply to LPG items only.</p> : null}
+            {!hasLpgLines(items) ? <p className="mt-1.5 whitespace-normal text-xs text-slate-500">Discounts apply to LPG items only.</p> : null}
             {selectedDiscounts.map((discount) => {
               const applied = deliveryCartTotals.appliedDiscounts.find((line) => line.discount_id === discount.discount_id);
               return <div key={discount.discount_id} className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-sm">
                 <span>{appliedDiscountLabel(discount)}{discount.threshold_units && !applied?.threshold_met ? ` (requires ${discount.threshold_units} LPG units)` : ""}</span>
-                <span className="flex items-center gap-3"><span className="tabular-nums text-emerald-700">-{formatPeso(applied?.amount ?? 0)}</span><button type="button" onClick={() => setSelectedDiscountIds((current) => current.filter((id) => id !== discount.discount_id))} className="font-semibold text-blue-700 hover:underline">Remove</button></span>
+                <span className="flex items-center gap-3"><span className="tabular-nums text-emerald-700">-{formatPeso(applied?.amount ?? 0)}</span><button type="button" onClick={() => requestDiscountAuthorization("create", discount, "remove")} className="font-semibold text-blue-700 hover:underline">Remove</button></span>
               </div>;
             })}
           </div>
@@ -1112,7 +1427,9 @@ export default function DeliveryOrdersPage() {
               onProductFamilySelect={(index, family) => selectProductFamily(index, family, true)}
               onVariantSearch={(index, search) => searchItemVariant(index, search, true)}
               onVariantSelect={(index, productId) => selectEditProduct(index, productId)}
-            onQuantityChange={(index, quantity) => setEditItems((current) => current.map((line, i) => i === index ? { ...line, quantity, quantityTouched: true, without_cylinder_qty: 0 } : line))}
+              onQuantityChange={(index, quantity) => handleLineQuantityChange("edit", index, quantity)}
+              onUnitPriceChange={(index, value) => handleUnitPriceDraftChange("edit", index, value)}
+              onUnitPriceBlur={(index) => handleUnitPriceBlur("edit", index)}
               onRemove={(index) => setEditItems((current) => current.length === 1
                 ? [emptyDeliveryLine()]
                 : current.filter((_, i) => i !== index))}
@@ -1139,21 +1456,20 @@ export default function DeliveryOrdersPage() {
               <span className="mb-1 block text-sm font-medium text-gray-700">Discount</span>
               <select value={editDiscountChoice} onChange={(event) => {
                 const id = Number(event.target.value);
-                if (id && editAvailableDiscounts.some((discount) => discount.discount_id === id)) {
-                  setEditSelectedDiscountIds((current) => [...current, id]);
-                }
+                const discount = editAvailableDiscounts.find((entry) => entry.discount_id === id);
+                if (discount) openDeliveryDiscountModal("edit", discount);
                 setEditDiscountChoice("");
               }} disabled={!hasLpgLines(editItems) || editAvailableDiscounts.length === 0} className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-sm disabled:bg-slate-50">
                 <option value="">{editAvailableDiscounts.length ? "Select a discount (no discount selected)" : "No more discounts available"}</option>
-                {editAvailableDiscounts.map((discount) => <option key={discount.discount_id} value={discount.discount_id}>{discount.name} ({discount.type === "PERCENTAGE" ? `${discount.value}%` : formatPeso(Number(discount.value))})</option>)}
+                {editAvailableDiscounts.map((discount) => { const eligible = !discount.threshold_units || editLpgUnits >= discount.threshold_units; return <option key={discount.discount_id} value={discount.discount_id} disabled={!eligible}>{discount.name} ({discount.type === "PERCENTAGE" ? `${discount.value}%` : formatPeso(Number(discount.value))}){eligible ? "" : ` — requires ${discount.threshold_units} LPG units`}</option>; })}
               </select>
             </label>
-            {!hasLpgLines(editItems) ? <p className="-mt-2 mb-2 text-xs text-slate-500">Discounts apply to LPG items only.</p> : null}
+            {!hasLpgLines(editItems) ? <p className="mt-1.5 mb-2 whitespace-normal text-xs text-slate-500">Discounts apply to LPG items only.</p> : null}
             {editSelectedDiscounts.map((discount) => {
               const applied = editCartTotals.appliedDiscounts.find((line) => line.discount_id === discount.discount_id);
               return <div key={discount.discount_id} className="mb-2 flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-sm">
                 <span>{appliedDiscountLabel(discount)}{discount.threshold_units && !applied?.threshold_met ? ` (requires ${discount.threshold_units} LPG units)` : ""}</span>
-                <span className="flex items-center gap-3"><span className="tabular-nums text-emerald-700">-{formatPeso(applied?.amount ?? 0)}</span><button type="button" onClick={() => setEditSelectedDiscountIds((current) => current.filter((id) => id !== discount.discount_id))} className="font-semibold text-blue-700 hover:underline">Remove</button></span>
+                <span className="flex items-center gap-3"><span className="tabular-nums text-emerald-700">-{formatPeso(applied?.amount ?? 0)}</span><button type="button" onClick={() => requestDiscountAuthorization("edit", discount, "remove")} className="font-semibold text-blue-700 hover:underline">Remove</button></span>
               </div>;
             })}
 
@@ -1224,7 +1540,7 @@ export default function DeliveryOrdersPage() {
                       return <tr key={`${item.product_id}-${index}`}>
                         <td className="px-4 py-3 font-medium text-slate-900">{product?.name || "Product"}</td>
                         <td className="px-4 py-3 text-right tabular-nums">{item.quantity}</td>
-                        <td className="px-4 py-3 text-right tabular-nums">{formatPeso(product?.selling_price || 0)}</td>
+                        <td className="px-4 py-3 text-right tabular-nums">{formatPeso(item.unitPrice ?? product?.selling_price ?? 0)}</td>
                       </tr>;
                     })}
                   </tbody>
@@ -1309,7 +1625,7 @@ export default function DeliveryOrdersPage() {
                   <div className="flex flex-wrap items-center justify-end gap-2">
                     <button type="button" onClick={() => { setEditingDelivery(null); setViewingDelivery(delivery); }} className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">View</button>
                     {delivery.status === "pending" ? <>
-                      <button type="button" disabled={hasOpenShift !== true || Boolean(dailyShiftLock) || busyId === delivery.delivery_id} onClick={() => { setEditingDelivery(null); setDeliveryError(""); setDispatchOverrides(delivery.items.map((item) => ({ qty: String(item.quantity), unitPrice: Number(item.unit_price ?? item.product.selling_price ?? 0).toFixed(2) }))); setDispatchEmptyCylinders(String(delivery.items.reduce((sum, item) => { const product = products.find((entry) => entry.product_id === item.product_id) || item.product; return sum + (isCylinderProduct(product) ? item.quantity : 0); }, 0))); setDispatchTarget(delivery); setViewingDelivery(delivery); }} className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50">{busyId === delivery.delivery_id ? "Dispatching..." : "Dispatch"}</button>
+                      <button type="button" disabled={hasOpenShift !== true || Boolean(dailyShiftLock) || busyId === delivery.delivery_id} onClick={() => { setEditingDelivery(null); setDeliveryError(""); setDispatchDiscountIds((delivery.appliedDiscounts ?? []).flatMap((discount) => discount.discount_id ? [discount.discount_id] : [])); setDispatchEmptyCylinders(String(delivery.items.reduce((sum, item) => { const product = products.find((entry) => entry.product_id === item.product_id) || item.product; return sum + (isCylinderProduct(product) ? item.quantity : 0); }, 0))); setDispatchTarget(delivery); setViewingDelivery(delivery); }} className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50">{busyId === delivery.delivery_id ? "Dispatching..." : "Dispatch"}</button>
                     </> : null}
                   </div>
                 </td>
@@ -1351,7 +1667,8 @@ export default function DeliveryOrdersPage() {
                     onClick={() => {
                       setCompletionTarget(viewingDelivery);
                       setAmountReceived(viewingDelivery.payment_method === "gcash" ? Number(viewingDelivery.total_amount).toFixed(2) : "");
-        setEmptyCylindersReturned(String(viewingDelivery.items.reduce((sum, item) => sum + Number(item.returned_cylinder_qty || 0), 0)));
+                      const cylinderCount = viewingDelivery.items.reduce((sum, item) => sum + (isCylinderProduct(products.find((product) => product.product_id === item.product_id) || item.product) ? item.quantity : 0), 0);
+                      setEmptyCylindersReturned(cylinderCount === 0 ? "0" : String(viewingDelivery.items.reduce((sum, item) => sum + Number(item.returned_cylinder_qty || 0), 0)));
                     }}
                     className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-wait disabled:opacity-60"
                   >
@@ -1392,7 +1709,9 @@ export default function DeliveryOrdersPage() {
                     onProductFamilySelect={(index, family) => selectProductFamily(index, family, true)}
                     onVariantSearch={(index, search) => searchItemVariant(index, search, true)}
                     onVariantSelect={(index, productId) => selectEditProduct(index, productId)}
-                    onQuantityChange={(index, quantity) => setEditItems((current) => current.map((line, i) => i === index ? { ...line, quantity, without_cylinder_qty: 0 } : line))}
+                    onQuantityChange={(index, quantity) => handleLineQuantityChange("edit", index, quantity)}
+                    onUnitPriceChange={(index, value) => handleUnitPriceDraftChange("edit", index, value)}
+                    onUnitPriceBlur={(index) => handleUnitPriceBlur("edit", index)}
                     onRemove={(index) => setEditItems((current) => current.length === 1 ? [emptyDeliveryLine()] : current.filter((_, i) => i !== index))}
                   />
                   <button type="button" onClick={() => setEditItems((current) => [...current, emptyDeliveryLine()])} className="mt-2 text-xs font-semibold text-blue-700">+ Add line</button>
@@ -1454,26 +1773,8 @@ export default function DeliveryOrdersPage() {
                           : Number(item.cylinder_fee || 0);
                         return <tr key={`${item.product_id}-${index}`}>
                           <td className="px-4 py-3 font-medium">{item.product.name}</td>
-                          <td className="px-4 py-3 text-right tabular-nums">
-                            {isDispatchPreview ? <>
-                              <input
-                                aria-label={`Quantity for ${item.product.name}`}
-                                type="number"
-                                min="1"
-                                max={currentStockOf(product)}
-                                step="1"
-                                value={dispatchOverrides[index]?.qty ?? String(item.quantity)}
-                                onChange={(event) => setDispatchOverrides((current) => current.map((value, i) => i === index ? { ...value, qty: event.target.value } : value))}
-                                className="no-spinner w-20 rounded-md border border-slate-300 px-2 py-1 text-right tabular-nums"
-                              />
-                              {currentStockOf(product) === 0 ? (
-                                <span className="mt-1 block max-w-40 text-left text-[11px] leading-4 text-amber-700">
-                                  Out of Stock, Stock Transfer first.
-                                </span>
-                              ) : null}
-                            </> : item.quantity}
-                          </td>
-                          <td className="px-4 py-3 text-right tabular-nums">{isDispatchPreview ? <CurrencyInput aria-label={`Unit price for ${item.product.name}`} value={dispatchOverrides[index]?.unitPrice ?? unitPrice.toFixed(2)} onChange={(value) => setDispatchOverrides((current) => current.map((currentValue, i) => i === index ? { ...currentValue, unitPrice: value } : currentValue))} className="w-28 rounded-md border border-slate-300 px-2 py-1 text-right tabular-nums" /> : formatPeso(unitPrice)}</td>
+                          <td className="px-4 py-3 text-right tabular-nums">{quantity}</td>
+                          <td className="px-4 py-3 text-right tabular-nums">{formatPeso(unitPrice)}</td>
                           <td className="px-4 py-3 text-right tabular-nums">{formatPeso(itemCylinderFee)}</td>
                           <td className="px-4 py-3 text-right tabular-nums">{formatPeso(unitPrice * quantity)}</td>
                         </tr>;
@@ -1490,7 +1791,7 @@ export default function DeliveryOrdersPage() {
                       </tr>)}
                       <tr className="text-sm text-slate-600">
                         <td colSpan={4} className="px-4 pt-2 text-right">VAT Breakdown ({vatRate}%)</td>
-                        <td className="px-4 pt-2 text-right tabular-nums">{formatPeso(calculateVatAmount(Math.max(0, (dispatchTarget?.delivery_id === viewingDelivery.delivery_id ? dispatchSubtotal : viewingDelivery.items.reduce((sum, item) => sum + Number(item.unit_price ?? item.product.selling_price ?? 0) * item.quantity, 0)) - Number(viewingDelivery.discount_amount || 0)), vatRate))}</td>
+                        <td className="px-4 pt-2 text-right tabular-nums">{formatPeso(dispatchTarget?.delivery_id === viewingDelivery.delivery_id ? dispatchCartTotals.vatAmount : calculateVatAmount(Math.max(0, viewingDelivery.total_amount - Number(viewingDelivery.discount_amount || 0)), vatRate))}</td>
                       </tr>
                       {dispatchTarget?.delivery_id === viewingDelivery.delivery_id || viewingDelivery.items.some((item) => Number(item.cylinder_fee || 0) > 0) ? (
                         <tr className="text-sm text-slate-600">
@@ -1535,11 +1836,12 @@ export default function DeliveryOrdersPage() {
                     step={1}
                     inputMode="numeric"
                     required
+                    disabled={dispatchCylinderCount === 0}
                     value={dispatchEmptyCylinders}
                     onChange={(event) => { setDispatchEmptyCylinders(event.target.value); setDeliveryError(""); }}
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-slate-900"
+                    className={`mt-1 w-full rounded-lg border px-3 py-2 ${dispatchCylinderCount === 0 ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-500" : "border-slate-300 bg-white text-slate-900"}`}
                   />
-                  <p className="mt-1 text-xs text-slate-500">Enter a whole number from 0 to {dispatchCylinderCount}.</p>
+                  <p className="mt-1 text-xs text-slate-500">{dispatchCylinderCount === 0 ? "No cylinders in this order." : `Enter a whole number from 0 to ${dispatchCylinderCount}.`}</p>
                   {deliveryError ? <p role="alert" className="mt-2 text-sm text-red-600">{deliveryError}</p> : null}
                 </section>
               ) : null}
@@ -1548,7 +1850,7 @@ export default function DeliveryOrdersPage() {
             {dispatchTarget?.delivery_id === viewingDelivery.delivery_id ? (
               <footer className="flex items-center justify-end gap-3 border-t border-slate-200 px-5 py-4 sm:px-6">
                 <button type="button" disabled={busyId === viewingDelivery.delivery_id} onClick={() => { setDispatchTarget(null); setViewingDelivery(null); setDeliveryError(""); }} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">Close</button>
-                <button type="button" disabled={hasOpenShift !== true || busyId === viewingDelivery.delivery_id || dispatchEmptyCylinders === "" || !Number.isInteger(Number(dispatchEmptyCylinders)) || Number(dispatchEmptyCylinders) < 0 || Number(dispatchEmptyCylinders) > dispatchCylinderCount} onClick={confirmDispatch} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50">{busyId === viewingDelivery.delivery_id ? "Dispatching…" : "Dispatch"}</button>
+                <button type="button" disabled={hasOpenShift !== true || busyId === viewingDelivery.delivery_id || dispatchEmptyCylinders === "" || !Number.isInteger(Number(dispatchEmptyCylinders)) || Number(dispatchEmptyCylinders) < 0 || Number(dispatchEmptyCylinders) > dispatchCylinderCount} onClick={() => { void confirmDispatch(); }} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50">{busyId === viewingDelivery.delivery_id ? "Dispatching…" : "Dispatch"}</button>
               </footer>
             ) : viewingDelivery.status === "pending" ? (
               <footer className="flex items-center justify-end gap-3 border-t border-slate-200 px-5 py-4 sm:px-6">
@@ -1605,8 +1907,8 @@ export default function DeliveryOrdersPage() {
                     <tr key={`${item.product_id}-${index}`}>
                       <td className="py-1 pr-2">{item.product.name}</td>
                       <td className="py-1 text-right">{item.quantity}</td>
-                      <td className="py-1 text-right">{formatPeso(Number(item.product.selling_price || 0))}</td>
-                      <td className="py-1 text-right">{formatPeso(Number(item.product.selling_price || 0) * item.quantity)}</td>
+                      <td className="py-1 text-right">{formatPeso(Number(item.unit_price ?? item.product.selling_price ?? 0))}</td>
+                      <td className="py-1 text-right">{formatPeso(Number(item.unit_price ?? item.product.selling_price ?? 0) * item.quantity)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1681,10 +1983,11 @@ export default function DeliveryOrdersPage() {
                     step="1"
                     inputMode="numeric"
                     required={completionHasCylinders}
-                    value={emptyCylindersReturned}
+                    disabled={!completionHasCylinders}
+                    value={completionHasCylinders ? emptyCylindersReturned : "0"}
                     onChange={(event) => setEmptyCylindersReturned(event.target.value)}
                     aria-invalid={Boolean(completionReturnError)}
-                    className="mt-1 h-12 w-full rounded-lg border border-slate-300 bg-white px-3 text-base text-slate-900"
+                    className={`mt-1 h-12 w-full rounded-lg border px-3 text-base ${completionHasCylinders ? "border-slate-300 bg-white text-slate-900" : "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-500"}`}
                   />
                   {completionReturnError ? <span role="alert" className="mt-1 block text-xs font-medium text-red-600">{completionReturnError}</span> : null}
                 </label>
@@ -1698,6 +2001,60 @@ export default function DeliveryOrdersPage() {
                 }} className="h-12 rounded-lg bg-emerald-600 px-5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">{busyId === completionTarget.delivery_id ? "Completing..." : "Confirm Completion"}</button>
               </div>
             </div>
+          </section>
+        </div>
+      ) : null}
+      {discountModal ? (
+        <div className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/50 p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) closeDeliveryDiscountModal(); }}>
+          <section role="dialog" aria-modal="true" aria-labelledby="delivery-discount-title" className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl sm:p-6">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-widest text-blue-600">Discount Adjustment</p>
+                <h2 id="delivery-discount-title" className="mt-1 text-xl font-bold text-slate-900">{discountModal.discount.name}</h2>
+                <p className="mt-1 text-sm text-slate-600">Default discount: <strong>{formatPeso(discountModal.defaultAmount)}</strong></p>
+              </div>
+              <button type="button" aria-label="Close discount adjustment" disabled={discountModalBusy} onClick={closeDeliveryDiscountModal} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-2xl text-slate-500 hover:bg-slate-100 disabled:opacity-50">×</button>
+            </div>
+            <p className="mt-4 text-sm text-slate-600">Enter the discount amount to apply. The limit is based on eligible LPG items; cylinder deposit fees are excluded.</p>
+            <label className="mt-4 block text-sm font-semibold text-slate-700">
+              Override Discount Amount (₱)
+              <CurrencyInput aria-label="Override Discount Amount (₱)" min="0" max={discountModal.maxAmount} step="0.01" autoFocus value={discountModal.amount} onChange={(amount) => { setDiscountModal((current) => current ? { ...current, amount } : current); setDiscountModalError(""); }} onKeyDown={(event) => { if (event.key === "Enter") void applyDeliveryDiscountModal(); }} className="mt-1 h-12 w-full rounded-lg border border-slate-300 px-3 text-right text-lg tabular-nums" />
+            </label>
+            <p className="mt-2 text-xs text-slate-500">Maximum eligible amount: {formatPeso(discountModal.maxAmount)}</p>
+            <button type="button" disabled={discountModalBusy} onClick={() => { setDiscountModal((current) => current ? { ...current, amount: current.defaultAmount.toFixed(2) } : current); setDiscountModalPin(""); setDiscountModalError(""); }} className="mt-2 text-sm font-semibold text-blue-700 hover:underline disabled:opacity-50">Reset to calculated amount</button>
+            <label className="mt-4 block text-sm font-semibold text-slate-700">
+              6-digit Administrator PIN
+              <input type="password" inputMode="numeric" pattern="[0-9]*" maxLength={6} autoComplete="one-time-code" value={discountModalPin} onChange={(event) => { setDiscountModalPin(event.target.value.replace(/\D/g, "").slice(0, 6)); setDiscountModalError(""); }} onKeyDown={(event) => { if (event.key === "Enter" && discountModalPin.length === 6 && !discountModalBusy) void applyDeliveryDiscountModal(); }} className="mt-1 h-12 w-full rounded-lg border border-slate-300 px-3 text-center text-xl tracking-[0.5em]" />
+            </label>
+            {discountModalError ? <p role="alert" className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{discountModalError}</p> : null}
+            <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row">
+              <button type="button" disabled={discountModalBusy} onClick={closeDeliveryDiscountModal} className="min-h-11 flex-1 rounded-lg border border-slate-300 px-4 font-semibold text-slate-700 disabled:opacity-50">Cancel</button>
+              <button type="button" disabled={discountModalBusy || discountModalPin.length !== 6 || !discountModal.amount.trim() || !Number.isFinite(Number(discountModal.amount)) || Number(discountModal.amount) < 0 || Number(discountModal.amount) > discountModal.maxAmount || Math.round(Number(discountModal.amount) * 100) !== Number(discountModal.amount) * 100} onClick={() => void applyDeliveryDiscountModal()} className="min-h-11 flex-1 rounded-lg bg-blue-600 px-4 font-bold text-white disabled:opacity-50">{discountModalBusy ? "Verifying…" : "Apply discount"}</button>
+            </div>
+          </section>
+        </div>
+      ) : null}
+      {authorizationRequest ? (
+        <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-900/55 p-4" onMouseDown={(event) => {
+          if (event.target === event.currentTarget && !authorizationBusy) cancelAuthorizationFlow();
+        }}>
+          <section role="dialog" aria-modal="true" aria-labelledby="delivery-authorization-title" className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl sm:p-6">
+            <div className="flex items-start justify-between gap-4">
+              <div><p className="text-xs font-semibold uppercase tracking-widest text-blue-600">Administrator Authorization</p><h2 id="delivery-authorization-title" className="mt-1 text-xl font-bold text-slate-900">{authorizationRequest.type === "unit_price" ? "Change unit price" : authorizationRequest.type === "quantity" ? "Override available stock" : "Authorize override"}</h2>
+                {authorizationRequest.type === "quantity" ? <p className="mt-2 text-sm text-slate-600">{authorizationRequest.product.name}: Available Current Stock {currentStockOf(authorizationRequest.product)}. Stock may become negative.</p> : null}
+                {authorizationRequest.type === "unit_price" ? <p className="mt-2 text-sm text-slate-600">{authorizationRequest.product.name}: catalog price {formatPeso(authorizationRequest.product.selling_price || 0)}.</p> : null}
+                {authorizationRequest.type === "discount" ? <p className="mt-2 text-sm text-slate-600">{authorizationRequest.action === "add" ? "Apply" : "Remove"} {authorizationRequest.discount.name}.</p> : null}
+              </div>
+              <button type="button" aria-label="Cancel authorization" disabled={authorizationBusy} onClick={cancelAuthorizationFlow} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-xl text-slate-500 hover:bg-slate-100 disabled:opacity-50">×</button>
+            </div>
+            {authorizationRequest.type === "quantity" ? <label className="mt-4 block text-sm font-semibold text-slate-700">Ordered quantity<input type="number" min="1" step="1" autoFocus value={authorizationRequest.value} onChange={(event) => setAuthorizationRequest({ ...authorizationRequest, value: event.target.value })} className="mt-1 h-12 w-full rounded-lg border border-slate-300 px-3 text-center text-lg tabular-nums" /></label> : null}
+            {authorizationRequest.type === "unit_price" ? <label className="mt-4 block text-sm font-semibold text-slate-700">Unit price<CurrencyInput autoFocus value={authorizationRequest.value} onChange={(value) => setAuthorizationRequest({ ...authorizationRequest, value })} className="mt-1 h-12 w-full rounded-lg border border-slate-300 px-3 text-right text-lg tabular-nums" /></label> : null}
+            {authorizationRequest.type === "discount" ? <label className="mt-4 block text-sm font-semibold text-slate-700">Override Discount Amount (₱)<CurrencyInput autoFocus value={authorizationRequest.amount} onChange={(amount) => setAuthorizationRequest({ ...authorizationRequest, amount })} className="mt-1 h-12 w-full rounded-lg border border-slate-300 px-3 text-right text-lg tabular-nums" /></label> : null}
+            <label className="mt-5 block text-sm font-medium text-slate-700">6-digit Administrator PIN
+              <input type="password" inputMode="numeric" pattern="[0-9]*" maxLength={6} autoComplete="one-time-code" autoFocus value={authorizationPin} onChange={(event) => { setAuthorizationPin(event.target.value.replace(/\D/g, "").slice(0, 6)); setAuthorizationError(""); }} onKeyDown={(event) => { if (event.key === "Enter" && authorizationPin.length === 6 && !authorizationBusy) void confirmDeliveryAuthorization(); }} className="mt-1 h-12 w-full rounded-lg border border-slate-300 px-3 text-center text-xl tracking-[0.5em]" />
+            </label>
+            {authorizationError ? <p role="alert" className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{authorizationError}</p> : null}
+            <div className="mt-5 flex gap-3"><button type="button" disabled={authorizationBusy} onClick={cancelAuthorizationFlow} className="min-h-11 flex-1 rounded-lg border border-slate-300 px-4 font-semibold text-slate-700">Cancel</button><button type="button" disabled={authorizationBusy || authorizationPin.length !== 6} onClick={() => void confirmDeliveryAuthorization()} className="min-h-11 flex-1 rounded-lg bg-blue-600 px-4 font-bold text-white disabled:opacity-50">{authorizationBusy ? "Verifying…" : "Authorize override"}</button></div>
           </section>
         </div>
       ) : null}
@@ -1766,6 +2123,8 @@ function DeliveryLineEntryTable({
   onVariantSearch,
   onVariantSelect,
   onQuantityChange,
+  onUnitPriceChange,
+  onUnitPriceBlur,
   onRemove,
 }: {
   mode: "create" | "edit";
@@ -1781,6 +2140,8 @@ function DeliveryLineEntryTable({
   onVariantSearch: (index: number, search: string) => void;
   onVariantSelect: (index: number, productId: number) => void;
   onQuantityChange: (index: number, quantity: number) => void;
+  onUnitPriceChange: (index: number, value: string) => void;
+  onUnitPriceBlur: (index: number) => void;
   onRemove: (index: number) => void;
 }) {
   const [dropdownPosition, setDropdownPosition] = useState<{ left: number; top: number; width: number; maxHeight: number } | null>(null);
@@ -1842,7 +2203,7 @@ function DeliveryLineEntryTable({
         <tbody className="divide-y divide-slate-100">
           {lines.map((line, index) => {
             const product = products.find((candidate) => candidate.product_id === line.product_id);
-            const unitPrice = Number(product?.selling_price || 0);
+            const unitPrice = Number(line.unitPrice ?? product?.selling_price ?? 0);
             const size = String(product?.name ?? "").match(/\d+(?:\.\d+)?\s*(?:kg|g|ml|l|m)\b/i)?.[0]?.replace(/\s+/g, "");
             const uomSize = product ? size || product.uom || "—" : "";
 
@@ -1857,7 +2218,7 @@ function DeliveryLineEntryTable({
                     aria-autocomplete="list"
                     aria-expanded={activeProductLine === index}
                     autoComplete="off"
-                    placeholder="Search product category"
+                    placeholder="Search products"
                     value={line.product_search}
                     onChange={(event) => onProductSearch(index, event.target.value)}
                     onFocus={() => onProductFocus(index)}
@@ -1897,34 +2258,29 @@ function DeliveryLineEntryTable({
                     <input
                       type="number"
                       min={1}
-                      max={product ? currentStockOf(product) : undefined}
                       step={1}
-                      disabled={Boolean(product) && currentStockOf(product) < 1}
                       required={hasStartedDeliveryLine(line)}
                       aria-label="Quantity"
+                      placeholder="Qty"
                       value={line.quantity || ""}
                       onChange={(event) => onQuantityChange(index, Number(event.target.value))}
-                      className="no-spinner w-full rounded-lg border border-[#e2e8f0] bg-white px-2 py-2 text-right tabular-nums disabled:cursor-not-allowed disabled:bg-slate-100"
+                      className="no-spinner w-full rounded-lg border border-[#e2e8f0] bg-white px-2 py-2 text-right tabular-nums"
                     />
-                    {product && currentStockOf(product) === 0 ? (
-                      <p className="mt-1 text-[11px] leading-4 text-amber-700">
-                        Out of Stock, Stock Transfer first.
-                      </p>
-                    ) : null}
                   </div>
                 </td>
                 <td className="px-3 py-2">
-                  <input
-                    type="number"
-                    step="0.01"
+                  <CurrencyInput
                     aria-label="Unit price in pesos"
-                    readOnly
-                    value={product ? unitPrice.toFixed(2) : ""}
-                    className="w-full rounded-lg border border-[#e2e8f0] bg-slate-50 px-2 py-2 text-right tabular-nums text-slate-600"
+                    placeholder="0.00"
+                    value={product ? line.unitPriceDraft ?? unitPrice.toFixed(2) : ""}
+                    disabled={!product}
+                    onChange={(value) => onUnitPriceChange(index, value)}
+                    onBlur={() => onUnitPriceBlur(index)}
+                    className="w-full rounded-lg border border-[#e2e8f0] bg-white px-2 py-2 text-right tabular-nums text-slate-700 disabled:bg-slate-50 disabled:text-slate-400"
                   />
                 </td>
                 <td className="px-3 py-2 text-right font-medium tabular-nums">
-                  {product ? formatPeso(unitPrice * line.quantity) : "—"}
+                  {product && line.quantity > 0 ? formatPeso(unitPrice * line.quantity) : "—"}
                 </td>
                 <td className="px-3 py-2 text-center">
                   <button
@@ -1945,15 +2301,19 @@ function DeliveryLineEntryTable({
       {activeDropdown && dropdownPosition && typeof document !== "undefined" ? (() => {
         const line = lines[activeDropdown.index];
         if (!line) return null;
+        const productQuery = line.product_search.trim().toLocaleLowerCase();
         const options = activeDropdown.type === "product"
-          ? productFamilies.filter((family) => !line.product_search.trim() || family.toLocaleLowerCase().includes(line.product_search.trim().toLocaleLowerCase()))
+          ? productFamilies.filter((family) => {
+              const familyProducts = products.filter((candidate) => deliveryProductFamily(candidate) === family);
+              return !productQuery || `${family} ${familyProducts.map((candidate) => `${candidate.name} ${candidate.sku ?? ""} ${candidate.category ?? ""} ${candidate.uom ?? ""}`).join(" ")}`.toLocaleLowerCase().includes(productQuery);
+            })
           : products.filter((candidate) => deliveryProductFamily(candidate) === line.product_family && (!line.variant_search.trim() || `${deliveryProductVariantLabel(candidate)} ${candidate.name} ${candidate.sku ?? ""} ${candidate.uom ?? ""}`.toLocaleLowerCase().includes(line.variant_search.trim().toLocaleLowerCase()))).slice(0, 20);
         return createPortal(
           <div role="listbox" style={{ position: "fixed", left: dropdownPosition.left, top: dropdownPosition.top, width: dropdownPosition.width, maxHeight: dropdownPosition.maxHeight }} className="z-[100] overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 shadow-xl">
             {options.length ? options.map((option: any) => activeDropdown.type === "product" ? (
-              <button key={option} type="button" role="option" aria-selected={line.product_family === option} onMouseDown={(event) => event.preventDefault()} onClick={() => onProductFamilySelect(activeDropdown.index, option)} className="block w-full px-3 py-2 text-left text-sm text-slate-700 hover:bg-blue-50 hover:text-blue-700">{option}</button>
+              <button key={option} type="button" role="option" aria-selected={line.product_family === option} onMouseDown={(event) => event.preventDefault()} onClick={() => onProductFamilySelect(activeDropdown.index, option)} className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm text-slate-700 hover:bg-blue-50 hover:text-blue-700"><span>{option}</span><span className="shrink-0 text-xs text-slate-500">{products.filter((candidate) => deliveryProductFamily(candidate) === option).length} {products.filter((candidate) => deliveryProductFamily(candidate) === option).length === 1 ? "option" : "options"}</span></button>
             ) : (
-              <button key={option.product_id} type="button" role="option" aria-selected={line.product_id === option.product_id} onMouseDown={(event) => event.preventDefault()} onClick={() => onVariantSelect(activeDropdown.index, option.product_id)} className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm text-slate-700 hover:bg-blue-50 hover:text-blue-700"><span>{deliveryProductVariantLabel(option)}</span><span className="shrink-0 text-right text-xs text-slate-500">{option.sku}<span className="block">Current {currentStockOf(option)} · Reserve {reserveStockOf(option)}</span></span></button>
+              <button key={option.product_id} type="button" role="option" aria-selected={line.product_id === option.product_id} onMouseDown={(event) => event.preventDefault()} onClick={() => onVariantSelect(activeDropdown.index, option.product_id)} className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm text-slate-700 hover:bg-blue-50 hover:text-blue-700"><span>{deliveryProductVariantLabel(option)}</span></button>
             )) : <p className="px-3 py-2 text-sm text-slate-500">{activeDropdown.type === "product" ? "No matching product categories." : "No matching products."}</p>}
           </div>,
           document.body,

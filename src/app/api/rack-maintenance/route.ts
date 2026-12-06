@@ -33,7 +33,7 @@ export async function POST(req: NextRequest) {
     const duplicate = await db.warehouseLocation.findUnique({ where: { code } });
     if (duplicate) return NextResponse.json({ error: "That rack code already exists." }, { status: 409 });
     const rack = await db.warehouseLocation.create({ data: { code, name, zone, capacity, location_type: locationType } });
-    await writeAuditLog(db, { user: session, action: "RACK_CREATE", module: "File Maintenance", details: `Created ${locationType.toLowerCase()} ${code} (${name}).` });
+    await writeAuditLog(db, { user: session, action: "RACK_CREATE", module: "Rack Maintenance", details: `Created ${locationType.toLowerCase()} ${code} (${name}).` });
     return NextResponse.json(serialize(rack), { status: 201 });
   } catch (error) {
     if (error instanceof AuthError) return NextResponse.json({ error: error.message }, { status: error.status });

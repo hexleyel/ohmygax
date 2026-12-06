@@ -60,7 +60,7 @@ export async function POST(req: NextRequest) {
     await writeAuditLog(db, {
       user: session,
       action: "UOM_CREATE",
-      module: "File Maintenance",
+      module: "Unit of Measurement",
       details: `Created unit of measurement ${uom.code} — ${uom.name}`,
     });
 

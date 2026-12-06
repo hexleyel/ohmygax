@@ -31,7 +31,7 @@ export async function POST(req: NextRequest) {
     if (duplicate) return NextResponse.json({ error: `Reason code ${code} already exists.` }, { status: 409 });
     const row = await db.stockAdjustmentReason.create({ data: { code, name, description, direction } });
     try {
-      await writeAuditLog(db, { user: session, action: "ADJUSTMENT_REASON_CREATE", module: "File Maintenance", details: `Created stock adjustment reason ${row.code} (${row.name}).` });
+      await writeAuditLog(db, { user: session, action: "ADJUSTMENT_REASON_CREATE", module: "Stock Adjustment Reasons", details: `Created stock adjustment reason ${row.code} (${row.name}).` });
     } catch (auditError) {
       console.error("Adjustment reason audit log failed:", auditError);
     }

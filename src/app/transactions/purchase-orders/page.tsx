@@ -26,8 +26,6 @@ import { useSession } from "@/context/SessionContext";
 import { formatDateMDY, formatDateTimeMDY, peso } from "@/lib/format";
 import { purchaseOrderBaseProductName, purchaseOrderLineKey, purchaseOrderVariantName } from "@/lib/purchaseOrderLineKey";
 import { todayInManila } from "@/lib/dateOnly";
-import { useShiftXReportStatus } from "@/hooks/useShiftXReportStatus";
-import { X_REPORT_MUTATION_LOCK_MESSAGE } from "@/lib/xReportLock";
 import { isNonNegativeCurrencyAmount } from "@/lib/formValidation";
 
 type Line = {
@@ -113,8 +111,6 @@ function formatDeliveryDate(value: string | null | undefined) {
 
 function PurchaseOrdersPageView() {
   const { user } = useSession();
-  const { loaded: shiftStatusLoaded, failed: shiftStatusFailed, xReportGenerated } = useShiftXReportStatus();
-  const mutationsLocked = !shiftStatusLoaded || shiftStatusFailed || xReportGenerated;
   const [orders, setOrders] = useState<PO[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
@@ -147,15 +143,6 @@ function PurchaseOrdersPageView() {
   const [saving, setSaving] = useState(false);
   const minimumDeliveryDate = todayInManila();
   const restockPrefillHandled = useRef(false);
-
-  useEffect(() => {
-    if (!xReportGenerated) return;
-    setShowForm(false);
-    setConfirmOpen(false);
-    setConfirmTarget(null);
-    setCancelTarget(null);
-    setDiscardConfirmOpen(false);
-  }, [xReportGenerated]);
 
   useEffect(() => {
     if (!pendingLineRemoval) return;
@@ -269,7 +256,7 @@ function PurchaseOrdersPageView() {
   }, [lines]);
 
   useEffect(() => {
-    if (confirmModalMode !== "create" && !(confirmTarget?.status === "issued" && !mutationsLocked)) return;
+    if (confirmModalMode !== "create" && confirmTarget?.status !== "issued") return;
     const lastLine = confirmLines[confirmLines.length - 1];
     if (!lastLine?.product_id || !lastLine.category_code || !lastLine.variant_search.trim()) return;
     const quantity = Number(lastLine.quantity);
@@ -284,7 +271,7 @@ function PurchaseOrdersPageView() {
       const nextItemId = Math.min(0, ...current.map((line) => line.item_id)) - 1;
       return [...current, { ...emptyLine, item_id: nextItemId }];
     });
-  }, [confirmLines, confirmModalMode, confirmTarget?.status, mutationsLocked]);
+  }, [confirmLines, confirmModalMode, confirmTarget?.status]);
 
   function categoryName(code: string) {
     if (code.toLocaleLowerCase() === "cylinder") return "Cylinder";
@@ -422,10 +409,6 @@ function PurchaseOrdersPageView() {
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError("");
-    if (mutationsLocked) {
-      setError(X_REPORT_MUTATION_LOCK_MESSAGE);
-      return;
-    }
 
     if (!supplierId) {
       setError("Choose a supplier first.");
@@ -447,7 +430,6 @@ function PurchaseOrdersPageView() {
   }
 
   async function confirmCreate() {
-    if (mutationsLocked) { setError(X_REPORT_MUTATION_LOCK_MESSAGE); setConfirmOpen(false); return; }
     if (!filledLines.length || filledLines.some((line) => !Number.isInteger(Number(line.quantity)) || Number(line.quantity) <= 0 || !isNonNegativeCurrencyAmount(line.unit_cost))) {
       setError("Enter a positive whole quantity and a valid non-negative unit cost for each restock item.");
       setConfirmOpen(false);
@@ -488,7 +470,6 @@ function PurchaseOrdersPageView() {
   }
 
   async function confirmCancel() {
-    if (mutationsLocked) { setError(X_REPORT_MUTATION_LOCK_MESSAGE); setCancelTarget(null); return; }
     if (!cancelTarget) return;
     setSaving(true);
     try {
@@ -505,7 +486,6 @@ function PurchaseOrdersPageView() {
   }
 
   async function confirmOrder() {
-    if (mutationsLocked) { setError(X_REPORT_MUTATION_LOCK_MESSAGE); return; }
     if (!confirmTarget) return;
     const items = confirmLines.map((line) => ({
       item_id: line.item_id,
@@ -531,7 +511,6 @@ function PurchaseOrdersPageView() {
   }
 
   async function confirmViewedOrder() {
-    if (mutationsLocked) { setError(X_REPORT_MUTATION_LOCK_MESSAGE); return; }
     if (!viewing) return;
     const items = viewing.items.map((item) => ({
       item_id: item.id,
@@ -558,7 +537,6 @@ function PurchaseOrdersPageView() {
   }
 
   function openEditableOrderModal(order: PO, mode: "view" | "create" = "create") {
-    if (mode !== "view" && mutationsLocked) { setError(X_REPORT_MUTATION_LOCK_MESSAGE); return; }
     setError("");
     setViewing(null);
     setConfirmModalMode(mode);
@@ -640,7 +618,7 @@ function PurchaseOrdersPageView() {
     const unitCost = Number(line.unit_cost);
     return sum + (Number.isFinite(quantity) ? quantity : 0) * (Number.isFinite(unitCost) ? unitCost : 0);
   }, 0);
-  const canEditIssuedOrder = Boolean(confirmTarget?.status === "issued") && !mutationsLocked;
+  const canEditIssuedOrder = Boolean(confirmTarget?.status === "issued");
   const confirmationPayload = confirmLines
     .filter((line) => Boolean(line.product_id || line.category_code || line.variant_search.trim() || line.product_search.trim() || line.unit_cost.trim()))
     .map(({ item_id, product_id, quantity, unit_cost }) => ({ item_id: item_id > 0 ? item_id : null, product_id, quantity: Number(quantity), unit_cost: Number(unit_cost), expected_total: Number(quantity) * Number(unit_cost) }));
@@ -650,7 +628,6 @@ function PurchaseOrdersPageView() {
   const confirmationInvalid = confirmationPayload.length === 0 || confirmationPayload.some((item) => !Number.isInteger(item.product_id) || item.product_id < 1 || !Number.isInteger(item.quantity) || item.quantity < 1 || !Number.isFinite(item.unit_cost) || item.unit_cost < 0) || confirmationLines.some((line) => !isNonNegativeCurrencyAmount(line.unit_cost));
 
   async function saveIssuedOrder() {
-    if (mutationsLocked) { setError(X_REPORT_MUTATION_LOCK_MESSAGE); return; }
     if (!confirmTarget || !canEditIssuedOrder) return;
     if (confirmationInvalid) {
       setError("Add at least one line and choose a product, category, and UOM / size with a positive whole-number quantity and non-negative unit price for every line.");
@@ -700,7 +677,10 @@ function PurchaseOrdersPageView() {
     setError("");
   }
 
-  const filteredOrders = orders.filter((order) =>
+  // Keep the UI's ordering aligned with the API even if an endpoint or cached
+  // response returns rows in a different sequence. PO ids follow creation order.
+  const newestOrders = [...orders].sort((a, b) => b.po_id - a.po_id);
+  const filteredOrders = newestOrders.filter((order) =>
     statusFilter === "all" || order.status === statusFilter,
   );
   const currentPage = clampPage(page, filteredOrders.length, PAGE_SIZE);
@@ -724,13 +704,9 @@ function PurchaseOrdersPageView() {
           </p>
           <h1 className="text-3xl font-semibold uppercase">Purchase Orders</h1>
         </div>
-        {xReportGenerated ? <p role="status" className="basis-full rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">{X_REPORT_MUTATION_LOCK_MESSAGE} Purchase order changes, confirmations, receipts, and cancellations are unavailable.</p> : null}
-        {shiftStatusFailed ? <p role="alert" className="basis-full rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">Shift status could not be verified. Purchase order actions are temporarily unavailable.</p> : null}
         <button
           type="button"
-          disabled={mutationsLocked}
           onClick={() => {
-            if (mutationsLocked) { setError(X_REPORT_MUTATION_LOCK_MESSAGE); return; }
             if (showForm) {
               setRestockQueue([]);
               setSupplierFilterNotice("");
@@ -745,11 +721,11 @@ function PurchaseOrdersPageView() {
           }}
           className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {!shiftStatusLoaded ? "Checking Shift…" : xReportGenerated ? "PO Actions Locked" : showForm ? "Close" : "Create PO"}
+          {showForm ? "Close" : "Create PO"}
         </button>
       </div>
 
-      {showForm && !mutationsLocked ? (
+      {showForm ? (
         <form
           onSubmit={handleSubmit}
           className="mb-6 rounded-2xl border border-[#e2e8f0] bg-[#ffffff] p-5"
@@ -1144,7 +1120,7 @@ function PurchaseOrdersPageView() {
                       >
                         View
                       </button>
-                      {user?.role === "admin" && order.status === "issued" && !mutationsLocked ? (
+                      {user?.role === "admin" && order.status === "issued" ? (
                         <button
                           type="button"
                           onClick={() => openReadOnlyOrderModal(order)}
@@ -1520,7 +1496,7 @@ function PurchaseOrdersPageView() {
 
             {error ? <p role="alert" className="border-t border-red-100 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p> : null}
             <div className="no-print flex flex-wrap items-center justify-between gap-2 border-t border-[#e2e8f0] p-4">
-              {user?.role === "admin" && viewing.status === "issued" && !mutationsLocked ? (
+              {user?.role === "admin" && viewing.status === "issued" ? (
                 <button
                   type="button"
                   onClick={() => setCancelTarget(viewing)}
@@ -1538,7 +1514,7 @@ function PurchaseOrdersPageView() {
                 >
                   Close
                 </button>
-                {user?.role === "admin" && viewing.status === "issued" && !mutationsLocked ? (
+                {user?.role === "admin" && viewing.status === "issued" ? (
                   <button
                     type="button"
                     onClick={confirmViewedOrder}

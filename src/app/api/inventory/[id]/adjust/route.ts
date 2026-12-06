@@ -2,10 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import db from "@/lib/db";
 import { AuthError, requireAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
-import { InsufficientStockError } from "@/lib/errors";
 import { serialize } from "@/lib/serialize";
 import { stockTierQuantities, type StockTier } from "@/lib/stockTiers";
-import { consumeActiveBatchesFIFO, consumeReserveBatchesFIFO, createActiveStockBatch, createReserveStockBatch, FifoStockError, reconcileMissingProductStockBatches } from "@/lib/stockBatches";
+import { createReserveStockBatch } from "@/lib/stockBatches";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -46,20 +45,6 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       if (!product) throw new Error("Product not found");
 
       const tiers = stockTierQuantities(product);
-      const reconciliation = await reconcileMissingProductStockBatches(tx, product);
-      if (reconciliation.reserveMissing > 0 || reconciliation.activeMissing > 0) {
-        await writeAuditLog(tx, {
-          user: session,
-          action: "FIFO_STOCK_RECONCILED",
-          module: "Stock Adjustment",
-          details: `${product.name} (${product.sku}): created opening FIFO layers for ${reconciliation.reserveMissing} Reserve and ${reconciliation.activeMissing} Current Stock units at current product prices before adjustment.`,
-        });
-      }
-      const selectedQty = stockType === "new" ? tiers.newStock : tiers.oldStock;
-      if (mode === "DEDUCT" && selectedQty < quantity) {
-        throw new InsufficientStockError(product.name);
-      }
-
       const delta = mode === "ADD" ? quantity : -quantity;
       const nextNew = tiers.newStock + (stockType === "new" ? delta : 0);
       const nextOld = tiers.oldStock + (stockType === "old" ? delta : 0);
@@ -73,26 +58,32 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       });
 
       if (stockUpdate.count === 0) {
-        throw new InsufficientStockError(product.name);
+        throw new Error("Product stock changed during adjustment. Refresh and try again.");
       }
-      if (mode === "DEDUCT") {
-        if (stockType === "new") await consumeReserveBatchesFIFO(tx, product_id, quantity);
-        else await consumeActiveBatchesFIFO(tx, product_id, quantity);
-      } else if (stockType === "new") {
-        await createReserveStockBatch(tx, {
-          productId: product_id,
-          purchaseOrderItemId: null,
-          quantity,
-          basePrice: Number(product.base_price),
-          sellingPrice: Number(product.selling_price),
+
+      if (mode === "ADD" && stockType === "new") {
+        const reserveBatches = await tx.productStockBatch.findMany({
+          where: { product_id, reserve_qty: { gt: 0 } },
+          orderBy: [{ received_at: "asc" }, { batch_id: "asc" }],
+          select: { batch_id: true, purchase_order_item_id: true, received_at: true },
         });
-      } else {
-        await createActiveStockBatch(tx, {
-          productId: product_id,
-          quantity,
-          basePrice: Number(product.base_price),
-          sellingPrice: Number(product.selling_price),
-        });
+        reserveBatches.sort((a, b) => Number(b.purchase_order_item_id === null) - Number(a.purchase_order_item_id === null) || a.received_at.getTime() - b.received_at.getTime() || a.batch_id - b.batch_id);
+        const firstBatch = reserveBatches[0];
+        if (firstBatch) {
+          const batchUpdate = await tx.productStockBatch.updateMany({
+            where: { batch_id: firstBatch.batch_id, reserve_qty: { gt: 0 } },
+            data: { reserve_qty: { increment: quantity } },
+          });
+          if (batchUpdate.count === 0) throw new Error("The first Reserve Stock batch changed during adjustment. Refresh and try again.");
+        } else {
+          await createReserveStockBatch(tx, {
+            productId: product_id,
+            purchaseOrderItemId: null,
+            quantity,
+            basePrice: Number(product.base_price),
+            sellingPrice: Number(product.selling_price),
+          });
+        }
       }
 
       const updatedProduct = await tx.product.findUniqueOrThrow({ where: { product_id } });
@@ -132,15 +123,6 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   } catch (error) {
     if (error instanceof AuthError) {
       return NextResponse.json({ error: error.message }, { status: error.status });
-    }
-    if (error instanceof InsufficientStockError) {
-      return NextResponse.json(
-        { error: `Adjustment would take ${error.message.replace("Insufficient stock for ", "")} below zero stock` },
-        { status: 409 },
-      );
-    }
-    if (error instanceof FifoStockError) {
-      return NextResponse.json({ error: error.message }, { status: 409 });
     }
     console.error("Stock adjustment failed:", error);
     return NextResponse.json(
