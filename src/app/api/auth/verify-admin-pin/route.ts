@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import bcrypt from "bcrypt";
 import db from "@/lib/db";
-import { AuthError, requireAuth, signPosOverrideToken, type PosOverrideType } from "@/lib/auth";
+import { AuthError, requireAuth, signPosDiscountOverrideToken, signPosOverrideToken, type PosOverrideType } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
 
 const MAX_ATTEMPTS = 3;
@@ -15,11 +15,14 @@ export async function POST(req: NextRequest) {
     const pin = typeof body?.pin === "string" ? body.pin : "";
     const productId = Number(body?.product_id);
     const overrideType = body?.override_type as PosOverrideType;
+    const discountId = Number(body?.discount_id);
+    const discountAmount = Number(body?.amount);
 
     if (!/^\d{6}$/.test(pin)) {
       return NextResponse.json({ error: "Enter the 6-digit Administrator PIN." }, { status: 400 });
     }
-    if (!Number.isInteger(productId) || productId <= 0 || (overrideType !== "quantity" && overrideType !== "unit_price")) {
+    const discountOverride = body?.override_type === "discount";
+    if (discountOverride ? (!Number.isInteger(discountId) || discountId <= 0 || !Number.isFinite(discountAmount) || discountAmount < 0 || discountAmount > 9_999_999_999.99 || Math.abs(discountAmount * 100 - Math.round(discountAmount * 100)) > 1e-7) : (!Number.isInteger(productId) || productId <= 0 || (overrideType !== "quantity" && overrideType !== "unit_price"))) {
       return NextResponse.json({ error: "Invalid POS override request." }, { status: 400 });
     }
 
@@ -48,10 +51,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Too many incorrect PIN attempts. Try again in one minute." }, { status: 429 });
     }
 
-    const [pinSetting, ownerSetting, product] = await Promise.all([
+    const [pinSetting, ownerSetting, product, discount] = await Promise.all([
       db.settings.findUnique({ where: { key: "admin_void_pin_hash" } }),
       db.settings.findUnique({ where: { key: "admin_void_pin_user_id" } }),
-      db.product.findFirst({ where: { product_id: productId, status: "active" }, select: { product_id: true, name: true, sku: true, old_stock_qty: true, selling_price: true } }),
+      discountOverride ? Promise.resolve(null) : db.product.findFirst({ where: { product_id: productId, status: "active" }, select: { product_id: true, name: true, sku: true, old_stock_qty: true, selling_price: true } }),
+      discountOverride ? db.discount.findFirst({ where: { discount_id: discountId, status: "ACTIVE" }, select: { discount_id: true, name: true, code: true } }) : Promise.resolve(null),
     ]);
     const ownerId = Number(ownerSetting?.value);
     const admin = Number.isInteger(ownerId) && ownerId > 0
@@ -65,9 +69,9 @@ export async function POST(req: NextRequest) {
     }
     const pinValid = Boolean(pinSetting?.value && admin && await bcrypt.compare(pin, pinSetting.value));
 
-    if (!pinValid || !admin || !product) {
-      if (pinValid && !product) {
-        return NextResponse.json({ error: "Product not found or inactive." }, { status: 404 });
+    if (!pinValid || !admin || (discountOverride ? !discount : !product)) {
+      if (pinValid && (discountOverride ? !discount : !product)) {
+        return NextResponse.json({ error: discountOverride ? "Discount not found or inactive." : "Product not found or inactive." }, { status: 404 });
       }
       const nextCount = state.count + 1;
       const nextState = {
@@ -79,6 +83,18 @@ export async function POST(req: NextRequest) {
     }
 
     await db.settings.deleteMany({ where: { key: lockKey } });
+    if (discountOverride && discount) {
+      const nonce = randomUUID();
+      const authorization = signPosDiscountOverrideToken({ user_id: session.user_id, admin_id: admin.user_id, discount_id: discount.discount_id, amount: Number(discountAmount.toFixed(2)), nonce });
+      await writeAuditLog(db, {
+        user: admin,
+        action: "POS_DISCOUNT_OVERRIDE_AUTHORIZED",
+        module: "Point of Sale",
+        details: `${admin.full_name} authorized discount ${discount.code} amount ₱${discountAmount.toFixed(2)} for ${session.full_name} (user ID: ${session.user_id}).`,
+      });
+      return NextResponse.json({ authorization });
+    }
+    if (!product || !admin) return NextResponse.json({ error: "Product not found or inactive." }, { status: 404 });
     const usedOverrideSettings = await db.settings.findMany({ where: { key: { startsWith: "pos_override_used_" } }, select: { key: true, value: true } });
     const expiredOverrideKeys = usedOverrideSettings.flatMap((setting) => {
       try {

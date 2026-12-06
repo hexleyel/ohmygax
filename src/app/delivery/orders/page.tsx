@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import CurrencyInput from "@/components/CurrencyInput";
 import { createPortal } from "react-dom";
 import Link from "next/link";
@@ -40,8 +40,9 @@ type Delivery = {
   delivery_fee?: number;
   discount_amount?: number;
   appliedDiscounts?: AppliedDeliveryDiscount[];
+  customFees?: { id: number; name: string; amount: number | string; unit_type: string }[];
   customer: { name: string; phone?: string | null; email?: string | null };
-  items: { product_id: number; product: { name: string; sku?: string | null; category?: string | null; type?: string | null; selling_price?: number | string }; quantity: number; without_cylinder_qty?: number; returned_cylinder_qty?: number; cylinder_fee?: number | string }[];
+  items: { id: number; product_id: number; product: { name: string; sku?: string | null; category?: string | null; type?: string | null; selling_price?: number | string }; quantity: number; unit_price?: number | string | null; without_cylinder_qty?: number; returned_cylinder_qty?: number; cylinder_fee?: number | string }[];
 };
 
 type CatalogDiscount = { discount_id: number; code: string; name: string; type: "PERCENTAGE" | "FIXED"; value: number; threshold_units: number | null; status: string };
@@ -54,11 +55,42 @@ type DeliveryLineInput = {
   product_family: string;
   variant_search: string;
   quantity: number;
+  quantityTouched?: boolean;
   without_cylinder_qty: number;
 };
 
 function emptyDeliveryLine(): DeliveryLineInput {
   return { product_id: 0, product_search: "", product_family: "", variant_search: "", quantity: 0, without_cylinder_qty: 0 };
+}
+
+function currentStockOf(product: any) {
+  return Math.max(0, Number(product?.old_stock_qty ?? product?.current_stock ?? 0) || 0);
+}
+
+function reserveStockOf(product: any) {
+  return Math.max(0, Number(product?.new_stock_qty ?? product?.reserve_stock ?? 0) || 0);
+}
+
+function deliveryStockIssue(lines: DeliveryLineInput[], products: any[]) {
+  for (const line of lines) {
+    if (!line.product_id || line.quantity <= 0) continue;
+    const product = products.find((entry) => entry.product_id === line.product_id);
+    if (!product) continue;
+    const currentStock = currentStockOf(product);
+    if (line.quantity > currentStock) {
+      const reserveStock = reserveStockOf(product);
+      return `${product.name}: Current Stock is ${currentStock} and Reserve Stock is ${reserveStock}. Transfer stock from Reserve Stock into Current Stock via Warehouse Stock Transfer before ordering this quantity.`;
+    }
+  }
+  return "";
+}
+
+function hasStartedDeliveryLine(line: DeliveryLineInput) {
+  return line.product_id > 0 || Boolean(line.product_search.trim() || line.product_family.trim() || line.variant_search.trim()) || Boolean(line.quantityTouched) || line.quantity !== 0;
+}
+
+function isValidDeliveryLine(line: DeliveryLineInput) {
+  return Number.isInteger(line.product_id) && line.product_id > 0 && Number.isInteger(line.quantity) && line.quantity > 0;
 }
 
 function deliveryProductFamily(product: any): string {
@@ -115,6 +147,7 @@ export default function DeliveryOrdersPage() {
   const [viewingDelivery, setViewingDelivery] = useState<Delivery | null>(null);
   const [cancelTarget, setCancelTarget] = useState<Delivery | null>(null);
   const [dispatchTarget, setDispatchTarget] = useState<Delivery | null>(null);
+  const [dispatchOverrides, setDispatchOverrides] = useState<{ qty: string; unitPrice: string }[]>([]);
   const [dispatchEmptyCylinders, setDispatchEmptyCylinders] = useState("0");
   const [receiptTarget, setReceiptTarget] = useState<{ delivery: Delivery; emptyCylindersReturned: number; dispatchedAt: string } | null>(null);
   const [completionTarget, setCompletionTarget] = useState<Delivery | null>(null);
@@ -133,6 +166,7 @@ export default function DeliveryOrdersPage() {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [items, setItems] = useState<DeliveryLineInput[]>([emptyDeliveryLine()]);
+  const suppressAutoAppend = useRef(false);
   const [discounts, setDiscounts] = useState<CatalogDiscount[]>([]);
   const [selectedDiscountIds, setSelectedDiscountIds] = useState<number[]>([]);
   const [discountChoice, setDiscountChoice] = useState("");
@@ -210,6 +244,20 @@ export default function DeliveryOrdersPage() {
     return () => { window.clearInterval(timer); window.removeEventListener("focus", refreshShift); };
   }, []);
 
+  useEffect(() => {
+    if (suppressAutoAppend.current) {
+      suppressAutoAppend.current = false;
+      return;
+    }
+    const lastLine = items[items.length - 1];
+    if (!lastLine?.product_id || !Number.isInteger(lastLine.quantity) || lastLine.quantity < 1) return;
+    setItems((current) => {
+      const currentLast = current[current.length - 1];
+      if (currentLast !== lastLine || !currentLast?.product_id || !Number.isInteger(currentLast.quantity) || currentLast.quantity < 1) return current;
+      return [...current, emptyDeliveryLine()];
+    });
+  }, [items]);
+
   const configuredCylinderFee = settings.cylinder_exchange_fee_archived === "true" ? 0 : Number(settings.cylinder_exchange_fee ?? 150);
   const cylinderFee = Number.isFinite(configuredCylinderFee) ? configuredCylinderFee : 150;
   const deliveryFeePerUnit = settings.delivery_fee_per_unit_archived === "true" ? 0 : Number(settings.delivery_fee_per_unit ?? 15);
@@ -279,6 +327,7 @@ export default function DeliveryOrdersPage() {
   }
 
   function selectProduct(index: number, productId: number) {
+    suppressAutoAppend.current = false;
     setDuplicateWarning("");
     if (productId > 0 && items.some((item, i) => i !== index && item.product_id === productId)) {
       setDuplicateWarning("Product is already on this order, change the quantity on the existing line instead.");
@@ -300,6 +349,7 @@ export default function DeliveryOrdersPage() {
   }
 
   function selectProductFamily(index: number, family: string, edit = false) {
+    if (!edit) suppressAutoAppend.current = false;
     const familyProduct = products.find((product) => deliveryProductFamily(product) === family);
     const updater = edit ? setEditItems : setItems;
     updater((current) => current.map((line, i) => i === index ? {
@@ -321,6 +371,9 @@ export default function DeliveryOrdersPage() {
 
   function removeItemLine(index: number) {
     setDuplicateWarning("");
+    if (index === items.length - 1 && items.length > 1 && !hasStartedDeliveryLine(items[index])) {
+      suppressAutoAppend.current = true;
+    }
     setItems((current) => current.length === 1
       ? [emptyDeliveryLine()]
       : current.filter((_, i) => i !== index),
@@ -328,6 +381,7 @@ export default function DeliveryOrdersPage() {
   }
 
   function searchItemProduct(index: number, search: string, edit = false) {
+    if (!edit) suppressAutoAppend.current = false;
     const update = edit ? setEditItems : setItems;
     update((current) => current.map((line, i) => i === index
       ? { ...line, product_id: 0, product_family: "", product_search: search, variant_search: "", without_cylinder_qty: 0 }
@@ -337,6 +391,7 @@ export default function DeliveryOrdersPage() {
   }
 
   function searchItemVariant(index: number, search: string, edit = false) {
+    if (!edit) suppressAutoAppend.current = false;
     const update = edit ? setEditItems : setItems;
     update((current) => current.map((line, i) => i === index
       ? { ...line, product_id: 0, variant_search: search, without_cylinder_qty: 0 }
@@ -403,6 +458,8 @@ export default function DeliveryOrdersPage() {
       setEditError("Complete the customer, address, delivery date, and all product quantities.");
       return;
     }
+    const stockIssue = deliveryStockIssue(editItems, products);
+    if (stockIssue) { setEditError(stockIssue); return; }
     if (editPaymentMethod === "gcash" && (!editGcashReference.trim() || !/^\d+$/.test(editGcashReference) || !/^\d+$/.test(editGcashMobile) || !isValidPhMobile(editGcashMobile))) {
       setEditError(!editGcashReference.trim() ? "Enter the GCash reference number from the customer's confirmation." : !/^\d+$/.test(editGcashReference) || !/^\d+$/.test(editGcashMobile) ? "GCash mobile and reference numbers must contain digits only." : PH_MOBILE_HINT);
       return;
@@ -482,10 +539,14 @@ export default function DeliveryOrdersPage() {
       setDeliveryError("Cannot create delivery while the shift is closed. Please open a shift first.");
       return;
     }
-    if (!customerId || !address.trim() || !deliveryDate || items.some((item) => item.product_id <= 0 || item.quantity <= 0)) {
-      setDeliveryError("Complete the customer, address, delivery date, and all product quantities.");
+    const startedLines = items.filter(hasStartedDeliveryLine);
+    const validLines = startedLines.filter(isValidDeliveryLine);
+    if (!customerId || !address.trim() || !deliveryDate || validLines.length === 0 || validLines.length !== startedLines.length) {
+      setDeliveryError("Complete the customer, address, delivery date, and each started product line with a product and positive whole-number quantity.");
       return;
     }
+    const stockIssue = deliveryStockIssue(validLines, products);
+    if (stockIssue) { setDeliveryError(stockIssue); return; }
     if (phone && !isValidContactNumber(phone)) {
       setDeliveryError(CONTACT_NUMBER_HINT);
       return;
@@ -532,7 +593,7 @@ export default function DeliveryOrdersPage() {
       gcashMobileNumber: paymentMethod === "gcash" ? gcashMobile : undefined,
       gcashReferenceNumber: paymentMethod === "gcash" ? gcashReference : undefined,
       discount_ids: selectedDiscountIds,
-      items: items.filter((i) => i.product_id > 0).map((item) => ({
+      items: items.filter(isValidDeliveryLine).map((item) => ({
         product_id: item.product_id,
         quantity: item.quantity,
         productId: item.product_id,
@@ -560,7 +621,7 @@ export default function DeliveryOrdersPage() {
     load();
   }
 
-  async function handleAction(id: number, action: "dispatch" | "complete" | "cancel", completion?: { amount_received: number; empty_cylinders_returned: number }, dispatchedEmptyCylinders = 0) {
+  async function handleAction(id: number, action: "dispatch" | "complete" | "cancel", completion?: { amount_received: number; empty_cylinders_returned: number }, dispatchedEmptyCylinders = 0, dispatchItems?: { item_id: number; qty: number; unitPrice: number }[]) {
     if (hasOpenShift !== true || dailyShiftLock) {
       setShiftAlertMessage(dailyShiftLock ? `Your shift ended for today (${formatDateMDY(dailyShiftLock)}). Delivery operations reset tomorrow.` : "No active cash shift. Open a shift in Cash Management before processing deliveries.");
       setIsShiftAlertOpen(true);
@@ -569,7 +630,7 @@ export default function DeliveryOrdersPage() {
     setBusyId(id);
     try {
       let actionResult: unknown;
-      if (action === "dispatch") actionResult = await dispatchDelivery(id, dispatchedEmptyCylinders);
+      if (action === "dispatch" && dispatchItems) actionResult = await dispatchDelivery(id, dispatchedEmptyCylinders, dispatchItems);
       if (action === "complete" && completion) actionResult = await completeDelivery(id, completion);
       if (action === "cancel") await cancelDelivery(id);
       const nextStatus = action === "dispatch" ? "in_transit" : action === "complete" ? "completed" : "cancelled";
@@ -618,25 +679,42 @@ export default function DeliveryOrdersPage() {
     const product = products.find((entry) => entry.product_id === item.product_id) || item.product;
     return sum + (isCylinderProduct(product) ? item.quantity : 0);
   }, 0) || 0;
-  const dispatchCylinderCount = dispatchTarget?.items.reduce((sum, item) => {
+  const dispatchItemValues = (dispatchTarget?.items || []).map((item, index) => ({
+    item,
+    qty: Number(dispatchOverrides[index]?.qty ?? item.quantity),
+    unitPrice: Number(dispatchOverrides[index]?.unitPrice ?? item.product.selling_price ?? 0),
+  }));
+  const dispatchCylinderCount = dispatchItemValues.reduce((sum, { item, qty }) => {
     const product = products.find((entry) => entry.product_id === item.product_id) || item.product;
-    return sum + (isCylinderProduct(product) ? item.quantity : 0);
-  }, 0) || 0;
+    return sum + (isCylinderProduct(product) ? (Number.isFinite(qty) ? qty : 0) : 0);
+  }, 0);
   const dispatchReturnedCount = Number.isInteger(Number(dispatchEmptyCylinders)) && Number(dispatchEmptyCylinders) > 0
     ? Math.min(Number(dispatchEmptyCylinders), dispatchCylinderCount)
     : 0;
   let cylindersLeftToAllocate = dispatchReturnedCount;
-  const dispatchReturnedByItem = (dispatchTarget?.items || []).map((item) => {
+  const dispatchReturnedByItem = dispatchItemValues.map(({ item, qty }) => {
     const product = products.find((entry) => entry.product_id === item.product_id) || item.product;
-    const returned = isCylinderProduct(product) ? Math.min(item.quantity, cylindersLeftToAllocate) : 0;
+    const returned = isCylinderProduct(product) ? Math.min(qty, cylindersLeftToAllocate) : 0;
     cylindersLeftToAllocate -= returned;
     return returned;
   });
-  const dispatchSubtotal = dispatchTarget?.items.reduce((sum, item) => sum + Number(item.product.selling_price || 0) * item.quantity, 0) || 0;
+  const dispatchSubtotal = dispatchItemValues.reduce((sum, { qty, unitPrice }) => sum + (Number.isFinite(qty) ? qty : 0) * (Number.isFinite(unitPrice) ? unitPrice : 0), 0);
   const dispatchDiscount = Number(dispatchTarget?.discount_amount || 0);
   const dispatchCylinderFee = Number((Math.max(0, dispatchCylinderCount - dispatchReturnedCount) * cylinderFee).toFixed(2));
-  const dispatchDeliveryFee = Number(dispatchTarget?.delivery_fee || 0);
-  const dispatchTotalDue = dispatchSubtotal + dispatchDeliveryFee + dispatchCylinderFee - dispatchDiscount;
+  const dispatchDeliveryFee = dispatchItemValues.reduce((sum, { item, qty }) => {
+    const product = products.find((entry) => entry.product_id === item.product_id) || item.product;
+    return sum + (isCylinderProduct(product) ? (Number.isFinite(qty) ? qty : 0) * deliveryFeePerUnit : 0);
+  }, 0);
+  const dispatchOriginalCylinderCount = (dispatchTarget?.items || []).reduce((sum, item) => {
+    const product = products.find((entry) => entry.product_id === item.product_id) || item.product;
+    return sum + (isCylinderProduct(product) ? item.quantity : 0);
+  }, 0);
+  const dispatchCustomFees = (dispatchTarget?.customFees || []).map((fee) => ({
+    ...fee,
+    amount: Number(fee.amount) * (fee.unit_type === "per_lpg_unit" && dispatchOriginalCylinderCount > 0 ? dispatchCylinderCount / dispatchOriginalCylinderCount : 1),
+  }));
+  const dispatchCustomFeeTotal = dispatchCustomFees.reduce((sum, fee) => sum + fee.amount, 0);
+  const dispatchTotalDue = dispatchSubtotal + dispatchDeliveryFee + dispatchCylinderFee + dispatchCustomFeeTotal - dispatchDiscount;
   const completionHasCylinders = completionCylinderCount > 0;
   const completionReturnedCount = Math.max(0, Math.floor(Number(emptyCylindersReturned) || 0));
   const completionReturnError = completionHasCylinders && Number(emptyCylindersReturned) > completionCylinderCount
@@ -649,8 +727,9 @@ export default function DeliveryOrdersPage() {
     const product = products.find((entry) => entry.product_id === item.product_id) || item.product;
     return sum + (isCylinderProduct(product) ? item.quantity * deliveryFeePerUnit : 0);
   }, 0) || 0;
+  const completionCustomFeeTotal = (completionTarget?.customFees || []).reduce((sum, fee) => sum + Number(fee.amount), 0);
   const completionVatAmount = calculateVatAmount(Math.max(0, completionSubtotal - completionDiscount), vatRate);
-  const completionTotalDue = completionSubtotal + completionCylinderFee + completionDeliveryFee - completionDiscount;
+  const completionTotalDue = completionSubtotal + completionCylinderFee + completionDeliveryFee + completionCustomFeeTotal - completionDiscount;
   const completionIsGcash = completionTarget?.payment_method === "gcash";
   const completionPayment = Number(amountReceived) || 0;
   const completionChange = Math.max(0, completionPayment - completionTotalDue);
@@ -683,7 +762,20 @@ export default function DeliveryOrdersPage() {
       return;
     }
     const original = dispatchTarget;
-    const dispatched = await handleAction(original.delivery_id, "dispatch", undefined, returnedCount);
+    if (dispatchItemValues.some(({ qty, unitPrice }) => !Number.isInteger(qty) || qty < 1 || !Number.isFinite(unitPrice) || unitPrice < 0)) {
+      setDeliveryError("Enter a positive whole-number quantity and a valid non-negative unit price for each item.");
+      return;
+    }
+    const stockIssue = deliveryStockIssue(dispatchItemValues.map(({ item, qty }) => ({
+      product_id: item.product_id,
+      product_search: "",
+      product_family: "",
+      variant_search: "",
+      quantity: qty,
+      without_cylinder_qty: 0,
+    })), products);
+    if (stockIssue) { setDeliveryError(stockIssue); return; }
+    const dispatched = await handleAction(original.delivery_id, "dispatch", undefined, returnedCount, dispatchItemValues.map(({ item, qty, unitPrice }) => ({ item_id: item.id, qty, unitPrice })));
     if (dispatched) {
       const delivery = typeof dispatched === "object" ? dispatched as Delivery : { ...original, status: "in_transit" };
       setDispatchTarget(null);
@@ -835,7 +927,7 @@ export default function DeliveryOrdersPage() {
             onProductFamilySelect={(index, family) => selectProductFamily(index, family)}
             onVariantSearch={(index, search) => searchItemVariant(index, search)}
             onVariantSelect={(index, productId) => selectProduct(index, productId)}
-            onQuantityChange={(index, quantity) => setItems((current) => current.map((line, i) => i === index ? { ...line, quantity } : line))}
+            onQuantityChange={(index, quantity) => { suppressAutoAppend.current = false; setItems((current) => current.map((line, i) => i === index ? { ...line, quantity, quantityTouched: true } : line)); }}
             onRemove={removeItemLine}
           />
           {duplicateWarning ? (
@@ -843,14 +935,6 @@ export default function DeliveryOrdersPage() {
               {duplicateWarning}
             </p>
           ) : null}
-          <button
-            type="button"
-            onClick={() => setItems((current) => [...current, emptyDeliveryLine()])}
-            className="mb-4 text-xs text-blue-700"
-          >
-            + Add line
-          </button>
-
           <div className="mb-4 rounded-xl border border-[#e2e8f0] bg-slate-50/70 p-4">
             <div className="mb-4">
               <p className="mb-2 text-sm font-medium text-slate-700">Mode of payment</p>
@@ -1028,7 +1112,7 @@ export default function DeliveryOrdersPage() {
               onProductFamilySelect={(index, family) => selectProductFamily(index, family, true)}
               onVariantSearch={(index, search) => searchItemVariant(index, search, true)}
               onVariantSelect={(index, productId) => selectEditProduct(index, productId)}
-              onQuantityChange={(index, quantity) => setEditItems((current) => current.map((line, i) => i === index ? { ...line, quantity, without_cylinder_qty: 0 } : line))}
+            onQuantityChange={(index, quantity) => setEditItems((current) => current.map((line, i) => i === index ? { ...line, quantity, quantityTouched: true, without_cylinder_qty: 0 } : line))}
               onRemove={(index) => setEditItems((current) => current.length === 1
                 ? [emptyDeliveryLine()]
                 : current.filter((_, i) => i !== index))}
@@ -1225,7 +1309,7 @@ export default function DeliveryOrdersPage() {
                   <div className="flex flex-wrap items-center justify-end gap-2">
                     <button type="button" onClick={() => { setEditingDelivery(null); setViewingDelivery(delivery); }} className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">View</button>
                     {delivery.status === "pending" ? <>
-                      <button type="button" disabled={hasOpenShift !== true || Boolean(dailyShiftLock) || busyId === delivery.delivery_id} onClick={() => { setEditingDelivery(null); setDeliveryError(""); setDispatchTarget(delivery); setDispatchEmptyCylinders("0"); setViewingDelivery(delivery); }} className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50">{busyId === delivery.delivery_id ? "Dispatching…" : "Dispatch"}</button>
+                      <button type="button" disabled={hasOpenShift !== true || Boolean(dailyShiftLock) || busyId === delivery.delivery_id} onClick={() => { setEditingDelivery(null); setDeliveryError(""); setDispatchOverrides(delivery.items.map((item) => ({ qty: String(item.quantity), unitPrice: Number(item.unit_price ?? item.product.selling_price ?? 0).toFixed(2) }))); setDispatchEmptyCylinders(String(delivery.items.reduce((sum, item) => { const product = products.find((entry) => entry.product_id === item.product_id) || item.product; return sum + (isCylinderProduct(product) ? item.quantity : 0); }, 0))); setDispatchTarget(delivery); setViewingDelivery(delivery); }} className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50">{busyId === delivery.delivery_id ? "Dispatching..." : "Dispatch"}</button>
                     </> : null}
                   </div>
                 </td>
@@ -1359,20 +1443,46 @@ export default function DeliveryOrdersPage() {
                     <thead className="bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="px-4 py-3">Product</th><th className="px-4 py-3 text-right">Qty</th><th className="px-4 py-3 text-right">Unit Price</th><th className="px-4 py-3 text-right">Cylinder Fee</th><th className="px-4 py-3 text-right">Subtotal</th></tr></thead>
                     <tbody className="divide-y divide-slate-100">
                       {viewingDelivery.items.map((item, index) => {
-                        const unitPrice = Number(item.product.selling_price || 0);
                         const product = products.find((entry) => entry.product_id === item.product_id) || item.product;
                         const isDispatchPreview = dispatchTarget?.delivery_id === viewingDelivery.delivery_id;
+                        const dispatchItem = dispatchItemValues[index];
+                        const unitPrice = isDispatchPreview ? dispatchItem.unitPrice : Number(item.unit_price ?? item.product.selling_price ?? 0);
+                        const quantity = isDispatchPreview ? dispatchItem.qty : item.quantity;
                         const returnedQty = isDispatchPreview ? dispatchReturnedByItem[index] : Number(item.returned_cylinder_qty || 0);
                         const itemCylinderFee = isDispatchPreview
-                          ? (isCylinderProduct(product) ? Math.max(0, item.quantity - returnedQty) * cylinderFee : 0)
+                          ? (isCylinderProduct(product) ? Math.max(0, quantity - returnedQty) * cylinderFee : 0)
                           : Number(item.cylinder_fee || 0);
-                        return <tr key={`${item.product_id}-${index}`}><td className="px-4 py-3 font-medium">{item.product.name}</td><td className="px-4 py-3 text-right tabular-nums">{item.quantity}</td><td className="px-4 py-3 text-right tabular-nums">{formatPeso(unitPrice)}</td><td className="px-4 py-3 text-right tabular-nums">{formatPeso(itemCylinderFee)}</td><td className="px-4 py-3 text-right tabular-nums">{formatPeso(unitPrice * item.quantity)}</td></tr>;
+                        return <tr key={`${item.product_id}-${index}`}>
+                          <td className="px-4 py-3 font-medium">{item.product.name}</td>
+                          <td className="px-4 py-3 text-right tabular-nums">
+                            {isDispatchPreview ? <>
+                              <input
+                                aria-label={`Quantity for ${item.product.name}`}
+                                type="number"
+                                min="1"
+                                max={currentStockOf(product)}
+                                step="1"
+                                value={dispatchOverrides[index]?.qty ?? String(item.quantity)}
+                                onChange={(event) => setDispatchOverrides((current) => current.map((value, i) => i === index ? { ...value, qty: event.target.value } : value))}
+                                className="no-spinner w-20 rounded-md border border-slate-300 px-2 py-1 text-right tabular-nums"
+                              />
+                              {currentStockOf(product) === 0 ? (
+                                <span className="mt-1 block max-w-40 text-left text-[11px] leading-4 text-amber-700">
+                                  Out of Stock, Stock Transfer first.
+                                </span>
+                              ) : null}
+                            </> : item.quantity}
+                          </td>
+                          <td className="px-4 py-3 text-right tabular-nums">{isDispatchPreview ? <CurrencyInput aria-label={`Unit price for ${item.product.name}`} value={dispatchOverrides[index]?.unitPrice ?? unitPrice.toFixed(2)} onChange={(value) => setDispatchOverrides((current) => current.map((currentValue, i) => i === index ? { ...currentValue, unitPrice: value } : currentValue))} className="w-28 rounded-md border border-slate-300 px-2 py-1 text-right tabular-nums" /> : formatPeso(unitPrice)}</td>
+                          <td className="px-4 py-3 text-right tabular-nums">{formatPeso(itemCylinderFee)}</td>
+                          <td className="px-4 py-3 text-right tabular-nums">{formatPeso(unitPrice * quantity)}</td>
+                        </tr>;
                       })}
                     </tbody>
                     <tfoot className="border-t border-slate-200">
                       <tr className="text-sm text-slate-600">
                         <td colSpan={4} className="px-4 pt-4 text-right">Items subtotal</td>
-                        <td className="px-4 pt-4 text-right tabular-nums">{formatPeso(viewingDelivery.items.reduce((sum, item) => sum + Number(item.product.selling_price || 0) * item.quantity, 0))}</td>
+                        <td className="px-4 pt-4 text-right tabular-nums">{formatPeso(dispatchTarget?.delivery_id === viewingDelivery.delivery_id ? dispatchSubtotal : viewingDelivery.items.reduce((sum, item) => sum + Number(item.unit_price ?? item.product.selling_price ?? 0) * item.quantity, 0))}</td>
                       </tr>
                       {viewingDelivery.appliedDiscounts?.map((discount, index) => <tr key={`${discount.discount_id ?? discount.code}-${index}`} className="text-sm text-emerald-700">
                         <td colSpan={4} className="px-4 pt-2 text-right">{appliedDiscountLabel(discount)}</td>
@@ -1380,7 +1490,7 @@ export default function DeliveryOrdersPage() {
                       </tr>)}
                       <tr className="text-sm text-slate-600">
                         <td colSpan={4} className="px-4 pt-2 text-right">VAT Breakdown ({vatRate}%)</td>
-                        <td className="px-4 pt-2 text-right tabular-nums">{formatPeso(calculateVatAmount(Math.max(0, viewingDelivery.items.reduce((sum, item) => sum + Number(item.product.selling_price || 0) * item.quantity, 0) - Number(viewingDelivery.discount_amount || 0)), vatRate))}</td>
+                        <td className="px-4 pt-2 text-right tabular-nums">{formatPeso(calculateVatAmount(Math.max(0, (dispatchTarget?.delivery_id === viewingDelivery.delivery_id ? dispatchSubtotal : viewingDelivery.items.reduce((sum, item) => sum + Number(item.unit_price ?? item.product.selling_price ?? 0) * item.quantity, 0)) - Number(viewingDelivery.discount_amount || 0)), vatRate))}</td>
                       </tr>
                       {dispatchTarget?.delivery_id === viewingDelivery.delivery_id || viewingDelivery.items.some((item) => Number(item.cylinder_fee || 0) > 0) ? (
                         <tr className="text-sm text-slate-600">
@@ -1388,12 +1498,18 @@ export default function DeliveryOrdersPage() {
                           <td className="px-4 pt-2 text-right tabular-nums">{formatPeso(dispatchTarget?.delivery_id === viewingDelivery.delivery_id ? dispatchCylinderFee : viewingDelivery.items.reduce((sum, item) => sum + Number(item.cylinder_fee || 0), 0))}</td>
                         </tr>
                       ) : null}
-                      {Number(viewingDelivery.delivery_fee || 0) > 0 ? (
+                      {(dispatchTarget?.delivery_id === viewingDelivery.delivery_id ? dispatchDeliveryFee : Number(viewingDelivery.delivery_fee || 0)) > 0 ? (
                         <tr className="text-sm text-slate-600">
                           <td colSpan={4} className="px-4 pt-2 text-right">Delivery fee ({formatPeso(deliveryFeePerUnit)} per LPG unit)</td>
-                          <td className="px-4 pt-2 text-right tabular-nums">{formatPeso(Number(viewingDelivery.delivery_fee || 0))}</td>
+                          <td className="px-4 pt-2 text-right tabular-nums">{formatPeso(dispatchTarget?.delivery_id === viewingDelivery.delivery_id ? dispatchDeliveryFee : Number(viewingDelivery.delivery_fee || 0))}</td>
                         </tr>
                       ) : null}
+                      {(dispatchTarget?.delivery_id === viewingDelivery.delivery_id ? dispatchCustomFees : viewingDelivery.customFees || []).map((fee) => (
+                        <tr key={fee.id} className="text-sm text-slate-600">
+                          <td colSpan={4} className="px-4 pt-2 text-right">{fee.name}</td>
+                          <td className="px-4 pt-2 text-right tabular-nums">{formatPeso(fee.amount)}</td>
+                        </tr>
+                      ))}
                       <tr className="text-base font-semibold text-slate-900">
                         <td colSpan={4} className="px-4 pb-3 pt-3 text-right">Total Amount Due</td>
                         <td className="px-4 pb-3 pt-3 text-right tabular-nums">{formatPeso(dispatchTarget?.delivery_id === viewingDelivery.delivery_id ? dispatchTotalDue : viewingDelivery.total_amount)}</td>
@@ -1777,16 +1893,25 @@ function DeliveryLineEntryTable({
                   />
                 </td>
                 <td className="px-3 py-2">
-                  <input
-                    type="number"
-                    min={1}
-                    step={1}
-                    required
-                    aria-label="Quantity"
-                    value={line.quantity || ""}
-                    onChange={(event) => onQuantityChange(index, Number(event.target.value))}
-                    className="no-spinner w-full rounded-lg border border-[#e2e8f0] bg-white px-2 py-2 text-right tabular-nums"
-                  />
+                  <div>
+                    <input
+                      type="number"
+                      min={1}
+                      max={product ? currentStockOf(product) : undefined}
+                      step={1}
+                      disabled={Boolean(product) && currentStockOf(product) < 1}
+                      required={hasStartedDeliveryLine(line)}
+                      aria-label="Quantity"
+                      value={line.quantity || ""}
+                      onChange={(event) => onQuantityChange(index, Number(event.target.value))}
+                      className="no-spinner w-full rounded-lg border border-[#e2e8f0] bg-white px-2 py-2 text-right tabular-nums disabled:cursor-not-allowed disabled:bg-slate-100"
+                    />
+                    {product && currentStockOf(product) === 0 ? (
+                      <p className="mt-1 text-[11px] leading-4 text-amber-700">
+                        Out of Stock, Stock Transfer first.
+                      </p>
+                    ) : null}
+                  </div>
                 </td>
                 <td className="px-3 py-2">
                   <input
@@ -1828,7 +1953,7 @@ function DeliveryLineEntryTable({
             {options.length ? options.map((option: any) => activeDropdown.type === "product" ? (
               <button key={option} type="button" role="option" aria-selected={line.product_family === option} onMouseDown={(event) => event.preventDefault()} onClick={() => onProductFamilySelect(activeDropdown.index, option)} className="block w-full px-3 py-2 text-left text-sm text-slate-700 hover:bg-blue-50 hover:text-blue-700">{option}</button>
             ) : (
-              <button key={option.product_id} type="button" role="option" aria-selected={line.product_id === option.product_id} onMouseDown={(event) => event.preventDefault()} onClick={() => onVariantSelect(activeDropdown.index, option.product_id)} className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm text-slate-700 hover:bg-blue-50 hover:text-blue-700"><span>{deliveryProductVariantLabel(option)}</span><span className="shrink-0 text-xs text-slate-500">{option.sku}</span></button>
+              <button key={option.product_id} type="button" role="option" aria-selected={line.product_id === option.product_id} onMouseDown={(event) => event.preventDefault()} onClick={() => onVariantSelect(activeDropdown.index, option.product_id)} className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm text-slate-700 hover:bg-blue-50 hover:text-blue-700"><span>{deliveryProductVariantLabel(option)}</span><span className="shrink-0 text-right text-xs text-slate-500">{option.sku}<span className="block">Current {currentStockOf(option)} · Reserve {reserveStockOf(option)}</span></span></button>
             )) : <p className="px-3 py-2 text-sm text-slate-500">{activeDropdown.type === "product" ? "No matching product categories." : "No matching products."}</p>}
           </div>,
           document.body,

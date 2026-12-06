@@ -28,6 +28,7 @@ import { purchaseOrderBaseProductName, purchaseOrderLineKey, purchaseOrderVarian
 import { todayInManila } from "@/lib/dateOnly";
 import { useShiftXReportStatus } from "@/hooks/useShiftXReportStatus";
 import { X_REPORT_MUTATION_LOCK_MESSAGE } from "@/lib/xReportLock";
+import { isNonNegativeCurrencyAmount } from "@/lib/formValidation";
 
 type Line = {
   product_id: number;
@@ -56,6 +57,10 @@ type Product = {
   category: string;
   uom: string;
   base_price: number;
+  stock_qty: number;
+  new_stock_qty: number;
+  old_stock_qty: number;
+  min_stock: number;
   last_unit_cost?: number | null;
 };
 
@@ -97,7 +102,7 @@ const emptyLine: Line = {
   category_code: "",
   category_search: "",
   variant_search: "",
-  quantity: "1",
+  quantity: "",
   unit_cost: "",
 };
 
@@ -208,6 +213,10 @@ function PurchaseOrdersPageView() {
           const category = categoryData.find((candidate: Category) => candidate.code === product.category);
           const family = purchaseOrderBaseProductName(product);
           const unitCost = Number(product.last_unit_cost ?? product.base_price);
+          const currentStock = Number.isFinite(Number(product.stock_qty))
+            ? Number(product.stock_qty)
+            : Number(product.new_stock_qty || 0) + Number(product.old_stock_qty || 0);
+          const suggestedQuantity = Math.max(1, Number(product.min_stock || 0) - currentStock + 1);
           return [{
             ...emptyLine,
             product_id: product.product_id,
@@ -217,7 +226,7 @@ function PurchaseOrdersPageView() {
             category_code: product.category,
             category_search: category?.name ?? product.category,
             variant_search: purchaseOrderVariantName(product),
-            quantity: "",
+            quantity: String(suggestedQuantity),
             unit_cost: unitCost > 0 ? unitCost.toFixed(2) : "",
           }];
         });
@@ -258,6 +267,24 @@ function PurchaseOrdersPageView() {
       return [...current, { ...emptyLine }];
     });
   }, [lines]);
+
+  useEffect(() => {
+    if (confirmModalMode !== "create" && !(confirmTarget?.status === "issued" && !mutationsLocked)) return;
+    const lastLine = confirmLines[confirmLines.length - 1];
+    if (!lastLine?.product_id || !lastLine.category_code || !lastLine.variant_search.trim()) return;
+    const quantity = Number(lastLine.quantity);
+    const unitCost = Number(lastLine.unit_cost);
+    if (!Number.isInteger(quantity) || quantity < 1 || !lastLine.unit_cost.trim() || !Number.isFinite(unitCost) || unitCost < 0) return;
+    setConfirmLines((current) => {
+      const currentLast = current[current.length - 1];
+      if (currentLast !== lastLine || !currentLast?.product_id || !currentLast.category_code || !currentLast.variant_search.trim()) return current;
+      const currentQuantity = Number(currentLast.quantity);
+      const currentUnitCost = Number(currentLast.unit_cost);
+      if (!Number.isInteger(currentQuantity) || currentQuantity < 1 || !currentLast.unit_cost.trim() || !Number.isFinite(currentUnitCost) || currentUnitCost < 0) return current;
+      const nextItemId = Math.min(0, ...current.map((line) => line.item_id)) - 1;
+      return [...current, { ...emptyLine, item_id: nextItemId }];
+    });
+  }, [confirmLines, confirmModalMode, confirmTarget?.status, mutationsLocked]);
 
   function categoryName(code: string) {
     if (code.toLocaleLowerCase() === "cylinder") return "Cylinder";
@@ -384,7 +411,11 @@ function PurchaseOrdersPageView() {
   const confirmationSupplierCategoryCodes = new Set(confirmationSupplierProducts.map((product) => product.category));
 
   const poTotal = lines.reduce(
-    (sum, l) => sum + Number(l.quantity || 0) * Number(l.unit_cost || 0),
+    (sum, line) => {
+      const quantity = Number(line.quantity || 0);
+      const unitCost = Number(line.unit_cost || 0);
+      return sum + (Number.isFinite(quantity) ? quantity : 0) * (Number.isFinite(unitCost) ? unitCost : 0);
+    },
     0,
   );
 
@@ -408,8 +439,8 @@ function PurchaseOrdersPageView() {
       setError("Add at least one product.");
       return;
     }
-    if (filledLines.some((line) => !Number.isInteger(Number(line.quantity)) || Number(line.quantity) <= 0)) {
-      setError("Enter a positive whole quantity for each restock item.");
+    if (filledLines.some((line) => !Number.isInteger(Number(line.quantity)) || Number(line.quantity) <= 0 || !isNonNegativeCurrencyAmount(line.unit_cost))) {
+      setError("Enter a positive whole quantity and a valid non-negative unit cost for each restock item.");
       return;
     }
     setConfirmOpen(true);
@@ -417,6 +448,11 @@ function PurchaseOrdersPageView() {
 
   async function confirmCreate() {
     if (mutationsLocked) { setError(X_REPORT_MUTATION_LOCK_MESSAGE); setConfirmOpen(false); return; }
+    if (!filledLines.length || filledLines.some((line) => !Number.isInteger(Number(line.quantity)) || Number(line.quantity) <= 0 || !isNonNegativeCurrencyAmount(line.unit_cost))) {
+      setError("Enter a positive whole quantity and a valid non-negative unit cost for each restock item.");
+      setConfirmOpen(false);
+      return;
+    }
     setError("");
     setSaving(true);
     try {
@@ -599,23 +635,19 @@ function PurchaseOrdersPageView() {
     setActiveConfirmDropdown(null);
   }
 
-  function addConfirmationLine() {
-    setConfirmLines((current) => {
-      const nextItemId = Math.min(0, ...current.map((line) => line.item_id)) - 1;
-      return [...current, { ...emptyLine, item_id: nextItemId }];
-    });
-  }
-
   const confirmationTotal = confirmLines.reduce((sum, line) => {
     const quantity = Number(line.quantity);
     const unitCost = Number(line.unit_cost);
     return sum + (Number.isFinite(quantity) ? quantity : 0) * (Number.isFinite(unitCost) ? unitCost : 0);
   }, 0);
   const canEditIssuedOrder = Boolean(confirmTarget?.status === "issued") && !mutationsLocked;
-  const confirmationPayload = confirmLines.map(({ item_id, product_id, quantity, unit_cost }) => ({ item_id: item_id > 0 ? item_id : null, product_id, quantity: Number(quantity), unit_cost: Number(unit_cost), expected_total: Number(quantity) * Number(unit_cost) }));
+  const confirmationPayload = confirmLines
+    .filter((line) => Boolean(line.product_id || line.category_code || line.variant_search.trim() || line.product_search.trim() || line.unit_cost.trim()))
+    .map(({ item_id, product_id, quantity, unit_cost }) => ({ item_id: item_id > 0 ? item_id : null, product_id, quantity: Number(quantity), unit_cost: Number(unit_cost), expected_total: Number(quantity) * Number(unit_cost) }));
   const currentConfirmationSignature = JSON.stringify(confirmationPayload);
   const confirmationDirty = currentConfirmationSignature !== confirmBaseline;
-  const confirmationInvalid = confirmationPayload.length === 0 || confirmationPayload.some((item) => !Number.isInteger(item.product_id) || item.product_id < 1 || !Number.isInteger(item.quantity) || item.quantity < 1 || !Number.isFinite(item.unit_cost) || item.unit_cost < 0);
+  const confirmationLines = confirmLines.filter((line) => Boolean(line.product_id || line.category_code || line.variant_search.trim() || line.product_search.trim() || line.unit_cost.trim()));
+  const confirmationInvalid = confirmationPayload.length === 0 || confirmationPayload.some((item) => !Number.isInteger(item.product_id) || item.product_id < 1 || !Number.isInteger(item.quantity) || item.quantity < 1 || !Number.isFinite(item.unit_cost) || item.unit_cost < 0) || confirmationLines.some((line) => !isNonNegativeCurrencyAmount(line.unit_cost));
 
   async function saveIssuedOrder() {
     if (mutationsLocked) { setError(X_REPORT_MUTATION_LOCK_MESSAGE); return; }
@@ -742,10 +774,18 @@ function PurchaseOrdersPageView() {
                   const supplier = suppliers.find((candidate) => String(candidate.supplier_id) === nextSupplierId);
                   const coveredIds = new Set((supplier?.suppliedProducts ?? []).map((item) => item.product_id));
                   const queueIds = new Set(restockQueue.map((line) => line.product_id));
-                  const filteredRestockCount = restockQueue.filter((line) => !coveredIds.has(line.product_id)).length;
+                  const currentRestockByProduct = new Map(
+                    lines.filter((line) => queueIds.has(line.product_id)).map((line) => [line.product_id, line] as const),
+                  );
+                  const currentRestockQueue = restockQueue.map((line) => ({
+                    ...line,
+                    ...(currentRestockByProduct.get(line.product_id) ?? {}),
+                  }));
+                  setRestockQueue(currentRestockQueue);
+                  const filteredRestockCount = currentRestockQueue.filter((line) => !coveredIds.has(line.product_id)).length;
                   const retainedNonRestockLines = lines.filter((line) => line.product_id > 0 && !queueIds.has(line.product_id) && coveredIds.has(line.product_id));
                   const filteredNonRestockCount = lines.filter((line) => line.product_id > 0 && !queueIds.has(line.product_id) && !coveredIds.has(line.product_id)).length;
-                  const retainedRestockLines = restockQueue.filter((line) => coveredIds.has(line.product_id));
+                  const retainedRestockLines = currentRestockQueue.filter((line) => coveredIds.has(line.product_id));
                   const filteredCount = filteredRestockCount + filteredNonRestockCount;
                   setLines([...retainedRestockLines, ...retainedNonRestockLines, { ...emptyLine }]);
                   if (filteredCount > 0) {
@@ -989,6 +1029,7 @@ function PurchaseOrdersPageView() {
                   type="number"
                   min={1}
                   step={1}
+                  placeholder="Qty"
                   className="no-spinner w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-right tabular-nums text-slate-900"
                   value={line.quantity}
                   onChange={(e) =>
@@ -1013,7 +1054,7 @@ function PurchaseOrdersPageView() {
               </label>
 
               <div className="flex min-w-0 items-center justify-end px-2 text-right text-sm font-semibold tabular-nums text-slate-800">
-                  {peso(Number(line.quantity || 0) * Number(line.unit_cost || 0))}
+                  {peso((Number.isFinite(Number(line.quantity)) ? Number(line.quantity) : 0) * (Number.isFinite(Number(line.unit_cost)) ? Number(line.unit_cost) : 0))}
               </div>
 
               <button
@@ -1034,14 +1075,6 @@ function PurchaseOrdersPageView() {
               {duplicateWarning}
             </p>
           ) : null}
-
-          <button
-            type="button"
-            onClick={() => setLines((c) => [...c, { ...emptyLine }])}
-            className="mb-4 text-xs font-semibold text-blue-700"
-          >
-            + Add line
-          </button>
 
           <div className="mb-4 flex justify-end border-t border-[#e2e8f0] pt-3 text-base font-semibold">
             <span className="mr-6">Total</span>
@@ -1316,7 +1349,7 @@ function PurchaseOrdersPageView() {
                             <input aria-label="UOM / Size" role="combobox" aria-expanded={activeConfirmDropdown === uomKey} aria-controls={`confirm-options-${uomKey}`} autoComplete="off" disabled={!line.category_code || (confirmModalMode === "view" && !canEditIssuedOrder)} placeholder="UOM / Size" value={line.variant_search} className="w-full rounded-md border border-slate-300 px-2 py-2 text-sm disabled:bg-slate-100" onFocus={() => setActiveConfirmDropdown(uomKey)} onChange={(event) => { updateConfirmationLine(itemKey, { product_id: 0, product_code: "", variant_search: event.target.value, unit_cost: "" }); setActiveConfirmDropdown(uomKey); }} />
                             {activeConfirmDropdown === uomKey && line.category_code && (confirmModalMode === "create" || canEditIssuedOrder) ? <div id={`confirm-options-${uomKey}`} role="listbox" className="absolute left-0 top-full z-50 mt-1 max-h-52 w-64 overflow-y-auto rounded-md border border-slate-200 bg-white py-1 shadow-xl">{matchingProducts.map((product) => <button key={product.product_id} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => selectConfirmationProduct(itemKey, product)} className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm hover:bg-blue-50"><span>{productVariantLabel(product)}</span><span className="text-xs text-slate-500">{product.sku}</span></button>)}</div> : null}
                           </div>
-                        <span className="text-right tabular-nums"><input aria-label="Quantity" disabled={confirmModalMode === "view" && !canEditIssuedOrder} type="number" min="1" step="1" value={line.quantity} onChange={(event) => updateConfirmationLine(itemKey, { quantity: event.target.value })} className="no-print w-full rounded-md border border-slate-300 px-2 py-2 text-right tabular-nums" /><span className="print-only">{line.quantity}</span></span>
+                        <span className="text-right tabular-nums"><input aria-label="Quantity" placeholder="Qty" disabled={confirmModalMode === "view" && !canEditIssuedOrder} type="number" min="1" step="1" value={line.quantity} onChange={(event) => updateConfirmationLine(itemKey, { quantity: event.target.value })} className="no-print w-full rounded-md border border-slate-300 px-2 py-2 text-right tabular-nums" /><span className="print-only">{line.quantity}</span></span>
                         <span className="text-right tabular-nums"><CurrencyInput aria-label="Unit Cost (₱)" disabled={confirmModalMode === "view" && !canEditIssuedOrder} value={line.unit_cost} onChange={(value) => updateConfirmationLine(itemKey, { unit_cost: value })} className="no-print w-full rounded-md border border-slate-300 px-2 py-2 text-right tabular-nums disabled:border-transparent disabled:bg-transparent" /><span className="print-only">{peso(unitPrice)}</span></span>
                         <span className="text-right font-medium tabular-nums">{peso((Number.isFinite(quantity) ? quantity : 0) * (Number.isFinite(unitPrice) ? unitPrice : 0))}</span>
                         <button type="button" aria-label="Remove item" title="Remove item" disabled={confirmLines.length <= 1 || (confirmModalMode === "view" && !canEditIssuedOrder)} onClick={() => requestConfirmationLineRemoval(itemKey)} className="no-print mx-auto flex h-8 w-8 items-center justify-center rounded-md border border-slate-300 text-slate-600 hover:border-red-400 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40">×</button>
@@ -1325,7 +1358,6 @@ function PurchaseOrdersPageView() {
                   })}
                 </div>
               </div>
-              {(confirmModalMode === "create" || canEditIssuedOrder) ? <button type="button" onClick={addConfirmationLine} className="no-print mt-3 text-sm font-semibold text-blue-700 hover:text-blue-800">+ Add line</button> : null}
               <div className="mt-4 flex justify-end border-t border-slate-200 pt-4 text-base font-bold text-slate-900">
                 <span className="mr-6">Total</span><span className="tabular-nums">{peso(confirmationTotal)}</span>
               </div>

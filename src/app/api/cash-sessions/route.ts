@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import db from "@/lib/db";
 import { AuthError, requireAuth } from "@/lib/auth";
 import { serialize } from "@/lib/serialize";
-import { getCashierDailyXReport, getLatestShiftXReportStatus, isCashierLockedForToday } from "@/lib/cashierShift";
+import { getUserDailyXReport, getLatestShiftXReportStatus, isUserLockedForToday } from "@/lib/cashierShift";
 import { closeCashSession } from "@/lib/closeCashSession";
 
 export async function GET(req: NextRequest) {
@@ -21,7 +21,7 @@ export async function GET(req: NextRequest) {
             orderBy: { transaction_date: "desc" },
           })
         : Promise.resolve([]),
-      session.role === "cashier" ? getCashierDailyXReport(session.user_id) : Promise.resolve(null),
+      getUserDailyXReport(session.user_id),
       getLatestShiftXReportStatus(session.user_id),
     ]);
 
@@ -48,8 +48,8 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const session = requireAuth(req);
-    if (session.role === "cashier" && await isCashierLockedForToday(session.user_id)) {
-      return NextResponse.json({ error: "Your shift has ended for today. You can view your X-Report; cashier transactions reset tomorrow." }, { status: 403 });
+    if (await isUserLockedForToday(session.user_id)) {
+      return NextResponse.json({ error: "You have already generated your X-Report for today. Shifts and transactions are locked until tomorrow." }, { status: 403 });
     }
     const body = await req.json();
     const rawBeginningBalance = body?.beginning_balance;

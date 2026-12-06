@@ -87,6 +87,7 @@ function UnitsPageView() {
       setError(!name.trim() ? "Unit name is required." : "Short code is required.");
       return;
     }
+    if (!/^[\p{L} -]+$/u.test(name.trim())) { setError("Unit name may contain only letters, spaces, and hyphens."); return; }
     if (!/^[A-Z0-9]{3,4}$/.test(code.trim().toUpperCase())) {
       setError("Short code must contain 3 or 4 letters or numbers.");
       return;
@@ -204,7 +205,7 @@ function UnitsPageView() {
           <div className="grid gap-4 md:grid-cols-2">
             <label className="flex flex-col gap-1">
               <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Unit Name</span>
-              <input required autoFocus={Boolean(editingId)} placeholder="Pieces" className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-slate-900" value={name} onChange={(e) => setName(e.target.value)} />
+              <input required autoFocus={Boolean(editingId)} placeholder="Pieces" pattern="[\\p{L} -]+" title="Use letters, spaces, and hyphens only." className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-slate-900" value={name} onChange={(e) => setName(e.target.value.replace(/[^\p{L} -]/gu, ""))} />
             </label>
             <label className="flex flex-col gap-1">
               <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Short Code</span>
@@ -275,7 +276,7 @@ function UnitsPageView() {
               uoms.map((uom) => (
                 <tr key={uom.uom_id} className="border-t border-[#e2e8f0]">
                   <td className="px-4 py-3">{uom.name}</td>
-                  <td className="px-4 py-3 text-slate-900">{uom.code.toUpperCase()}</td>
+                  <td className="px-4 py-3 font-semibold text-slate-900">{uom.code.toUpperCase()}</td>
                   <td className="px-4 py-3 tabular-nums">{uom.product_count}</td>
                   <td className="px-4 py-3">
                     <div className="flex gap-2">
@@ -345,7 +346,7 @@ function UnitsPageView() {
                 <thead className="bg-slate-50 text-slate-500"><tr><th className="px-4 py-3">Unit Name</th><th className="px-4 py-3">Short Code</th><th className="px-4 py-3">Products</th><th className="px-4 py-3">Actions</th></tr></thead>
                 <tbody>
                   {archiveLoading ? <tr><td colSpan={4} className="px-4 py-6 text-center text-slate-500">Loading archive…</td></tr> : archivedUoms.length === 0 ? <tr><td colSpan={4} className="px-4 py-6 text-center text-slate-500">No archived units.</td></tr> : archivedUoms.map((uom) => (
-                    <tr key={uom.uom_id} className="border-t border-slate-100"><td className="px-4 py-3">{uom.name}</td><td className="px-4 py-3">{uom.code.toUpperCase()}</td><td className="px-4 py-3 tabular-nums">{uom.product_count}</td><td className="px-4 py-3"><button type="button" disabled={busy} onClick={() => { setError(""); setRestoreTarget(uom); }} className="rounded-md border border-emerald-200 px-3 py-1.5 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50">Restore</button></td></tr>
+                    <tr key={uom.uom_id} className="border-t border-slate-100"><td className="px-4 py-3">{uom.name}</td><td className="px-4 py-3 font-semibold text-slate-900">{uom.code.toUpperCase()}</td><td className="px-4 py-3 tabular-nums">{uom.product_count}</td><td className="px-4 py-3"><button type="button" disabled={busy} onClick={() => { setError(""); setRestoreTarget(uom); }} className="rounded-md border border-emerald-200 px-3 py-1.5 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50">Restore</button></td></tr>
                   ))}
                 </tbody>
               </table>

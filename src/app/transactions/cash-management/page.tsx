@@ -247,8 +247,8 @@ export default function CashManagementPage() {
           <div className="mb-6 rounded-2xl border border-[#e2e8f0] bg-[#ffffff] p-5">
             {dailyLock ? (
               <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-900">
-                <p className="font-semibold">Your shift ended for today ({formatDateMDY(dailyLock.date)}).</p>
-                <p className="mt-1 text-sm">Cashier operations reset tomorrow. Your X-Report remains available to view, sign, and print.</p>
+                <p className="font-semibold">You have already generated your X-Report for today ({formatDateMDY(dailyLock.date)}).</p>
+                <p className="mt-1 text-sm">Your shifts and transactions are locked until tomorrow. Your X-Report remains available to view, sign, and print.</p>
                 <Link href="/transactions/xz-reports" className="mt-3 inline-flex rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">View X-Report</Link>
               </div>
             ) : openSession ? (

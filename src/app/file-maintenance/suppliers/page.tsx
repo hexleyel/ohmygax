@@ -12,6 +12,7 @@ import { listCategories } from "@/utils/api-services/categoryService";
 import { listUoms } from "@/utils/api-services/uomService";
 import AdminOnly from "@/components/AdminOnly";
 import ConfirmDialog from "@/components/ConfirmDialog";
+import { isLettersAndSpaces } from "@/lib/formValidation";
 
 type Supplier = {
   supplier_id: number;
@@ -103,7 +104,7 @@ function SuppliersPageView() {
     if (!form.name.trim()) errors.name = "Supplier name is required.";
     else if (!textOnly.test(form.name.trim())) errors.name = "Use letters and standard name punctuation only.";
     if (!form.contact_person.trim()) errors.contact_person = "Contact person is required.";
-    else if (!textOnly.test(form.contact_person.trim())) errors.contact_person = "Use letters and standard name punctuation only.";
+    else if (!isLettersAndSpaces(form.contact_person)) errors.contact_person = "Contact person must contain letters only.";
     if (!form.phone.trim()) errors.phone = "Phone or mobile number is required.";
     else if (!/^\d{7,15}$/.test(form.phone.trim())) errors.phone = "Enter 7 to 15 digits only.";
     if (form.email.trim() && !/^[^\s@]+@(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}$/.test(form.email.trim())) {
@@ -317,7 +318,7 @@ function SuppliersPageView() {
               <input autoFocus className={supplierInputClass(fieldErrors.name)} value={form.name} onChange={(e) => updateField("name", e.target.value)} />
             </SupplierInput>
             <SupplierInput label="Contact Person" required error={fieldErrors.contact_person}>
-              <input className={supplierInputClass(fieldErrors.contact_person)} value={form.contact_person} onChange={(e) => updateField("contact_person", e.target.value)} />
+              <input className={supplierInputClass(fieldErrors.contact_person)} value={form.contact_person} onChange={(e) => updateField("contact_person", e.target.value.replace(/[^A-Za-z ]/g, ""))} />
             </SupplierInput>
             <SupplierInput label="Phone / Mobile Number" required error={fieldErrors.phone}>
               <input inputMode="numeric" placeholder="09XXXXXXXXX" className={supplierInputClass(fieldErrors.phone)} value={form.phone} onChange={(e) => updateField("phone", e.target.value.replace(/\D/g, ""))} />

@@ -7,12 +7,12 @@ import { ConflictError, InsufficientStockError } from "@/lib/errors";
 import { serialize } from "@/lib/serialize";
 import { cylinderCategoryCodes } from "@/lib/categories";
 import { stockTierQuantities } from "@/lib/stockTiers";
-import { consumeActiveBatchesFIFO, FifoStockError } from "@/lib/stockBatches";
+import { consumeActiveBatchesFIFO, FifoStockError, reconcileActiveBatchesToStock } from "@/lib/stockBatches";
 import { loadSettings } from "@/lib/settings";
 import { calculateVatAmount } from "@/lib/calc";
 import { isCylinderProduct } from "@/lib/productCategories";
 import type { Prisma } from "@/generated/prisma/client";
-import { isCashierLockedForToday } from "@/lib/cashierShift";
+import { isUserLockedForToday } from "@/lib/cashierShift";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -20,7 +20,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   const { id } = await params;
   try {
     const session = requireAuth(req);
-    if (session.role === "cashier" && await isCashierLockedForToday(session.user_id)) {
+    if (await isUserLockedForToday(session.user_id)) {
       return NextResponse.json({ error: "Your shift has ended for today. Delivery operations are locked until tomorrow." }, { status: 403 });
     }
     const delivery_id = Number(id);
@@ -53,7 +53,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
 
     const delivery = await db.delivery.findUnique({
       where: { delivery_id },
-      include: { customer: true, items: { include: { product: true } }, appliedDiscounts: { orderBy: { sequence: "asc" } } },
+      include: { customer: true, items: { include: { product: true } }, appliedDiscounts: { orderBy: { sequence: "asc" } }, customFees: true },
     });
     if (!delivery) return NextResponse.json({ error: "Not found" }, { status: 404 });
     if (delivery.status === "completed") {
@@ -72,13 +72,14 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: `Returned cylinders cannot exceed the ${maxReturnedCylinders} cylinders in this delivery.` }, { status: 400 });
     }
     const cylinderFeeRate = Number.isFinite(settings.cylinderFee) ? settings.cylinderFee : 150;
-    const subtotal = Number(delivery.items.reduce((sum, item) => sum + Number(item.product.selling_price) * item.quantity, 0).toFixed(2));
+    const subtotal = Number(delivery.items.reduce((sum, item) => sum + Number(item.unit_price ?? item.product.selling_price) * item.quantity, 0).toFixed(2));
     const discountAmount = Number(delivery.discount_amount || 0);
     const cylinderFee = Number(((maxReturnedCylinders - emptyCylindersReturned) * cylinderFeeRate).toFixed(2));
     const deliveryFeeRate = Number.isFinite(settings.deliveryFeePerUnit) ? settings.deliveryFeePerUnit : 15;
     const deliveryFee = Number(cylinderItems.reduce((sum, item) => sum + item.quantity * deliveryFeeRate, 0).toFixed(2));
+    const customFeeTotal = Number(delivery.customFees.reduce((sum, fee) => sum + Number(fee.amount), 0).toFixed(2));
     const vat = calculateVatAmount(Math.max(0, subtotal - discountAmount), settings.vatRate);
-    const total = Number((subtotal + cylinderFee + deliveryFee - discountAmount).toFixed(2));
+    const total = Number((subtotal + cylinderFee + deliveryFee + customFeeTotal - discountAmount).toFixed(2));
     if (amountReceived < total) {
       return NextResponse.json({ error: "Amount received is less than the total amount due." }, { status: 400 });
     }
@@ -108,8 +109,9 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         });
         const tiers = stockTierQuantities(currentStock);
         if (tiers.oldStock < item.quantity) {
-          throw new InsufficientStockError(item.product.name);
+          throw new InsufficientStockError(`${item.product.name} (Current Stock: ${tiers.oldStock}; Reserve Stock: ${tiers.newStock}. Transfer reserve stock into Current Stock via Warehouse Stock Transfer first.)`);
         }
+        await reconcileActiveBatchesToStock(tx, currentStock, tiers.oldStock);
         const nextTiers = { newStock: tiers.newStock, oldStock: tiers.oldStock - item.quantity };
         await consumeActiveBatchesFIFO(tx, item.product_id, item.quantity);
         const stockUpdate = await tx.product.updateMany({
@@ -196,14 +198,26 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
           })),
         });
       }
+      if (delivery.customFees.length) {
+        await tx.transactionFee.createMany({
+          data: delivery.customFees.map((fee) => ({
+            transaction_id: transaction.transaction_id,
+            fee_id: fee.fee_id,
+            name: fee.name,
+            amount: fee.amount,
+            unit_type: fee.unit_type,
+          })),
+        });
+      }
       for (const item of delivery.items) {
-        const lineTotal = Number((Number(item.product.selling_price) * item.quantity).toFixed(2));
+        const unitPrice = Number(item.unit_price ?? item.product.selling_price);
+        const lineTotal = Number((unitPrice * item.quantity).toFixed(2));
         await tx.transactionDetail.create({
           data: {
             transaction_id: transaction.transaction_id,
             product_id: item.product_id,
             quantity: item.quantity,
-            price: Number(item.product.selling_price),
+            price: unitPrice,
             subtotal: lineTotal,
             without_cylinder: Number(item.without_cylinder_qty) > 0,
             without_cylinder_qty: item.without_cylinder_qty,
@@ -240,6 +254,27 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: error.message }, { status: 409 });
     }
     if (error instanceof FifoStockError) {
+      const productId = Number(error.diagnostics?.productId);
+      if (Number.isInteger(productId) && productId > 0) {
+        const [product, batches] = await Promise.all([
+          db.product.findUnique({ where: { product_id: productId }, select: { name: true, stock_qty: true, old_stock_qty: true, new_stock_qty: true, full_qty: true, empty_qty: true } }),
+          db.productStockBatch.aggregate({ where: { product_id: productId }, _sum: { transferred_qty: true, reserve_qty: true } }),
+        ]);
+        console.error("Delivery FIFO batch mismatch", {
+          productId,
+          productName: product?.name ?? "Unknown product",
+          productStockTotal: product?.stock_qty ?? null,
+          productCurrentStock: product?.old_stock_qty ?? null,
+          productReserveStock: product?.new_stock_qty ?? null,
+          productFullQty: product?.full_qty ?? null,
+          productEmptyQty: product?.empty_qty ?? null,
+          fifoBatchSum: batches._sum.transferred_qty ?? 0,
+          fifoReserveBatchSum: batches._sum.reserve_qty ?? 0,
+          error: error.message,
+        });
+      } else if (error.diagnostics) {
+        console.error("Delivery FIFO batch mismatch", error.diagnostics);
+      }
       return NextResponse.json({ error: error.message }, { status: 409 });
     }
     return NextResponse.json(

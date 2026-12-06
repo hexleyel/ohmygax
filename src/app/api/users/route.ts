@@ -56,15 +56,23 @@ export async function POST(req: NextRequest) {
   try {
     const session = requireAuth(req, "admin");
     const body = await req.json();
+    const fullName = typeof body.full_name === "string" ? body.full_name.trim() : "";
+    const username = typeof body.username === "string" ? body.username.trim() : "";
+    if (!fullName || !/^[\p{L} ]+$/u.test(fullName) || !/\p{L}/u.test(fullName)) {
+      return NextResponse.json({ error: "Full name can contain letters and spaces only." }, { status: 400 });
+    }
+    if (!username || !/[a-zA-Z]/.test(username)) {
+      return NextResponse.json({ error: "Username must include at least one letter." }, { status: 400 });
+    }
 
     const defaultPassword = generateDefaultPassword();
     const hashed = await bcrypt.hash(defaultPassword, 10);
 
     const user = await db.user.create({
       data: {
-        username: body.username,
+        username,
         password: hashed,
-        full_name: body.full_name,
+        full_name: fullName,
         role: body.role === "admin" ? "admin" : "cashier",
         must_change_password: true,
         security_question: null,

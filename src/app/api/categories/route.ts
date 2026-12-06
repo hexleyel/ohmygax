@@ -65,6 +65,7 @@ export async function POST(req: NextRequest) {
     if (!name) {
       return NextResponse.json({ error: "Category name is required." }, { status: 400 });
     }
+    if (!/^[\p{L} -]+$/u.test(name)) return NextResponse.json({ error: "Category name may contain only letters, spaces, and hyphens." }, { status: 400 });
     if (!prefixCode) return NextResponse.json({ error: "Prefix code is required." }, { status: 400 });
     if (!isValidCategoryPrefix(prefixCode)) return NextResponse.json({ error: "Prefix code must contain 3 or 4 uppercase letters or numbers." }, { status: 400 });
     const status = body.status ?? "active";

@@ -3,6 +3,7 @@ import db from "@/lib/db";
 import { AuthError, requireAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
 import { serialize } from "@/lib/serialize";
+import { isLettersAndSpaces } from "@/lib/formValidation";
 
 export async function GET(req: NextRequest) {
   try {
@@ -42,6 +43,9 @@ export async function POST(req: NextRequest) {
   try {
     const session = requireAuth(req, "admin");
     const body = await req.json();
+    if (!isLettersAndSpaces(body.contact_person)) {
+      return NextResponse.json({ error: "Contact person must contain letters only." }, { status: 400 });
+    }
 
     const supplier = await db.supplier.create({
       data: {

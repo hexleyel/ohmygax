@@ -45,6 +45,7 @@ export async function POST(req: NextRequest) {
         { status: 400 },
       );
     }
+    if (!/^[\p{L} -]+$/u.test(name)) return NextResponse.json({ error: "Unit name may contain only letters, spaces, and hyphens." }, { status: 400 });
     if (!/^[A-Z0-9]{3,4}$/.test(code.toUpperCase())) {
       return NextResponse.json({ error: "Short code must contain 3 or 4 uppercase letters or numbers." }, { status: 400 });
     }

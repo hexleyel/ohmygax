@@ -75,6 +75,7 @@ export type CartSettings = {
   vatRate: number;
   cylinderFee: number;
   catalogDiscounts?: AppliedCatalogDiscount[];
+  discountAmountOverrides?: Record<number, number>;
 };
 
 /** Extract the VAT portion from a VAT-inclusive selling price. */
@@ -113,7 +114,7 @@ export function calculateCartTotals(lines: CartLine[], settings: CartSettings) {
   const appliedDiscounts = (settings.catalogDiscounts ?? []).map((discount) => {
     const thresholdMet = !discount.threshold_units || lpgUnits >= discount.threshold_units;
     const discountAmount = thresholdMet
-      ? Math.min(remainingLpgSubtotal, discount.type === "PERCENTAGE" ? remainingLpgSubtotal * discount.value / 100 : discount.value)
+      ? Math.min(remainingLpgSubtotal, settings.discountAmountOverrides?.[discount.discount_id] ?? (discount.type === "PERCENTAGE" ? remainingLpgSubtotal * discount.value / 100 : discount.value))
       : 0;
     const roundedDiscountAmount = round2(discountAmount);
     remainingLpgSubtotal = Math.max(0, remainingLpgSubtotal - roundedDiscountAmount);

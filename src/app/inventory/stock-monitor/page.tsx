@@ -46,10 +46,10 @@ function StockMonitorPageView() {
   }, []);
 
   const counts = {
-    active: products.filter((p) => productStockStatus(p.old_stock_qty, p.min_stock) === "active").length,
-    low: products.filter((p) => productStockStatus(p.old_stock_qty, p.min_stock) === "low").length,
-    out: products.filter((p) => productStockStatus(p.old_stock_qty, p.min_stock) === "out").length,
-    negative: products.filter((p) => productStockStatus(p.old_stock_qty, p.min_stock) === "negative").length,
+    active: products.filter((p) => productStockStatus(p.old_stock_qty + p.new_stock_qty, p.min_stock) === "active").length,
+    low: products.filter((p) => productStockStatus(p.old_stock_qty + p.new_stock_qty, p.min_stock) === "low").length,
+    out: products.filter((p) => productStockStatus(p.old_stock_qty + p.new_stock_qty, p.min_stock) === "out").length,
+    negative: products.filter((p) => productStockStatus(p.old_stock_qty + p.new_stock_qty, p.min_stock) === "negative").length,
   };
   const stockFilters = [
     { value: "all", label: "All", count: products.length },
@@ -60,7 +60,7 @@ function StockMonitorPageView() {
   ] as const;
 
   const filtered = products
-    .filter((p) => filter === "all" || productStockStatus(p.old_stock_qty, p.min_stock) === filter)
+    .filter((p) => filter === "all" || productStockStatus(p.old_stock_qty + p.new_stock_qty, p.min_stock) === filter)
     .sort(compareProductDisplayOrder);
 
   return (
@@ -121,10 +121,10 @@ function StockMonitorPageView() {
                 const newStocks = p.new_stock_qty;
                 const oldStocks = p.old_stock_qty;
                 const totalStock = newStocks + oldStocks;
-                const status = productStockStatus(oldStocks, p.min_stock);
+        const status = productStockStatus(totalStock, p.min_stock);
                 const pct = p.min_stock > 0
-                  ? Math.max(0, Math.min(100, (oldStocks / p.min_stock) * 100))
-                  : oldStocks > 0 ? 100 : 0;
+                  ? Math.max(0, Math.min(100, (totalStock / p.min_stock) * 100))
+                  : totalStock > 0 ? 100 : 0;
                 return (
                   <tr key={p.product_id} className="border-t border-[#e2e8f0]">
                     <td className="px-4 py-3">
@@ -139,7 +139,7 @@ function StockMonitorPageView() {
                         <div
                           className={`h-full ${status === "out" ? "bg-red-500" : status === "low" ? "bg-amber-500" : "bg-emerald-500"}`}
                           style={{ width: `${pct}%` }}
-                          title={`${oldStocks} current stock available against ${p.min_stock} minimum`}
+                          title={`${totalStock} total stock against ${p.min_stock} minimum`}
                         />
                       </div>
                     </td>

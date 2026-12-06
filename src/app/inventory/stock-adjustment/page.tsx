@@ -48,6 +48,7 @@ function StockAdjustmentPageView() {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState("");
   const [deductionConfirmOpen, setDeductionConfirmOpen] = useState(false);
+  const [fifoSyncing, setFifoSyncing] = useState(false);
 
   async function load() {
     const data = await listProducts();
@@ -82,6 +83,31 @@ function StockAdjustmentPageView() {
       setHistoryError(err instanceof Error ? err.message : "Failed to load adjustment history.");
     } finally {
       setHistoryLoading(false);
+    }
+  }
+
+  async function syncFifoLayers() {
+    setError("");
+    setMessage("");
+    setFifoSyncing(true);
+    try {
+      const response = await fetch("/api/inventory/reconcile-fifo", { method: "POST" });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Failed to reconcile FIFO layers.");
+      const added = Number(data.reserveLayersAdded || 0) + Number(data.currentLayersAdded || 0);
+      const mismatchCount = Array.isArray(data.mismatches) ? data.mismatches.length : 0;
+      setMessage(added > 0
+        ? `Created ${data.reserveLayersAdded || 0} Reserve and ${data.currentLayersAdded || 0} Current opening FIFO units across the catalog.`
+        : mismatchCount > 0 ? "No missing layers were added; some over-counted FIFO ledgers need review." : "FIFO batch layers are already reconciled with product stock.");
+      if (mismatchCount > 0) {
+        const first = data.mismatches[0];
+        setError(`${data.mismatches.length} product(s) have FIFO batches above stock totals and were not changed. ${first.name}: ${first.error}`);
+      }
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to reconcile FIFO layers.");
+    } finally {
+      setFifoSyncing(false);
     }
   }
 
@@ -129,13 +155,18 @@ function StockAdjustmentPageView() {
         <p className="text-sm uppercase tracking-[0.3em] text-blue-600">Inventory</p>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-3xl font-semibold uppercase">Stock Adjustment</h1>
-          <button
-            type="button"
-            onClick={openHistory}
-            className="rounded-lg border border-[#cbd5e1] bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
-          >
-            View Adjustments
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={() => void syncFifoLayers()} disabled={fifoSyncing} className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-semibold text-blue-700 transition hover:bg-blue-100 disabled:opacity-50">
+              {fifoSyncing ? "Syncing FIFO Layers…" : "Sync FIFO Layers"}
+            </button>
+            <button
+              type="button"
+              onClick={openHistory}
+              className="rounded-lg border border-[#cbd5e1] bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
+            >
+              View Adjustments
+            </button>
+          </div>
         </div>
       </div>
 

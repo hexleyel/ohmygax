@@ -53,6 +53,8 @@ export async function GET(req: NextRequest) {
     }
 
     const enriched = sessions.map((s) => {
+      const { x_report_snapshot: privateXReportSnapshot, ...safeSession } = s;
+      void privateXReportSnapshot;
       const sales = salesMap[s.session_id] ?? { cash: 0, gcash: 0 };
       const beginningBalance = Number(s.beginning_balance);
       const cashSales = sales.cash;
@@ -63,7 +65,7 @@ export async function GET(req: NextRequest) {
       const variance = actualCash !== null ? actualCash - expectedCash : null;
 
       return {
-        ...s,
+        ...safeSession,
         cash_sales: cashSales,
         gcash_sales: gcashSales,
         total_sales: totalSales,

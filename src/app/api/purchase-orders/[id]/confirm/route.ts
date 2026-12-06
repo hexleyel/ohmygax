@@ -6,6 +6,7 @@ import { serialize } from "@/lib/serialize";
 import { purchaseOrderLineKey } from "@/lib/purchaseOrderLineKey";
 import { rejectMutationAfterXReport } from "@/lib/shiftMutationGuard";
 import { calculateSellingPrice } from "@/lib/calc";
+import { isNonNegativeCurrencyAmount } from "@/lib/formValidation";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -41,7 +42,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       const itemId = Number(item?.item_id);
       const productId = Number(item?.product_id);
       const quantity = Number(item?.quantity);
-      const unitCost = Number(item?.unit_cost);
+      const unitCost = isNonNegativeCurrencyAmount(item?.unit_cost) ? Number(item.unit_cost) : Number.NaN;
       const isExistingItem = Number.isInteger(itemId) && itemId > 0;
       if ((isExistingItem && (!order.items.some((existing) => existing.id === itemId) || existingItemIds.has(itemId))) || !Number.isInteger(productId) || productId < 1 || !Number.isInteger(quantity) || quantity < 1 || !Number.isFinite(unitCost) || unitCost < 0 || submittedProductIds.has(productId)) {
         return NextResponse.json({ error: "Each item needs a product, positive whole-number quantity, and valid unit price." }, { status: 400 });

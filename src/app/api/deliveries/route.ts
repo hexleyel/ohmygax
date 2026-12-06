@@ -9,7 +9,9 @@ import { cylinderCategoryCodes } from "@/lib/categories";
 import { normalizePhMobile, PH_MOBILE_HINT } from "@/lib/validation";
 import { calculateCartTotals } from "@/lib/calc";
 import { isCylinderProduct } from "@/lib/productCategories";
-import { isCashierLockedForToday } from "@/lib/cashierShift";
+import { stockTierQuantities } from "@/lib/stockTiers";
+import { isUserLockedForToday } from "@/lib/cashierShift";
+import type { Prisma } from "@/generated/prisma/client";
 
 export async function GET(req: NextRequest) {
   try {
@@ -47,7 +49,7 @@ type Item = { product_id: number; quantity: number; without_cylinder_qty: number
 export async function POST(req: NextRequest) {
   try {
     const session = requireAuth(req);
-    if (session.role === "cashier" && await isCashierLockedForToday(session.user_id)) {
+    if (await isUserLockedForToday(session.user_id)) {
       return NextResponse.json({ success: false, error: "Your shift has ended for today. Delivery operations are locked until tomorrow." }, { status: 403 });
     }
     const shiftClosedMessage = "Cannot create delivery while the shift is closed. Please open a shift first.";
@@ -135,6 +137,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: "The selected customer name does not match the customer record." }, { status: 400 });
     }
     if (products.length !== items.length) return NextResponse.json({ success: false, error: "One or more selected products could not be found." }, { status: 400 });
+    for (const item of items) {
+      const product = products.find((candidate) => candidate.product_id === item.product_id)!;
+      const currentStock = stockTierQuantities(product).oldStock;
+      if (item.quantity > currentStock) {
+        const reserveStock = stockTierQuantities(product).newStock;
+        return NextResponse.json({ success: false, error: `${product.name}: Current Stock is ${currentStock} and Reserve Stock is ${reserveStock}. Transfer stock from Reserve Stock into Current Stock via Warehouse Stock Transfer before ordering this quantity.` }, { status: 400 });
+      }
+    }
     const priceMap = new Map(products.map((product) => [product.product_id, Number(product.selling_price)]));
     const productMap = new Map(products.map((product) => [product.product_id, product]));
     const lineData = items.map((item) => {
@@ -201,6 +211,14 @@ export async function POST(req: NextRequest) {
       });
       if (!currentShift) throw new Error(shiftClosedMessage);
 
+      const deliveryItemCreates: Prisma.DeliveryItemCreateWithoutDeliveryInput[] = lineData.map((item) => ({
+        product: { connect: { product_id: item.product_id } },
+        quantity: item.quantity,
+        unit_price: Number(priceMap.get(item.product_id) ?? 0),
+        without_cylinder_qty: item.without_cylinder_qty,
+        cylinder_fee: item.cylinder_fee,
+      }));
+
       const delivery = await tx.delivery.create({
         data: {
           customer: { connect: { customer_id: resolvedCustomerId } },
@@ -215,14 +233,7 @@ export async function POST(req: NextRequest) {
           gcash_reference: gcashReference,
           session: { connect: { session_id: currentShift.session_id } },
           total_amount,
-          items: {
-            create: lineData.map((item) => ({
-              product: { connect: { product_id: item.product_id } },
-              quantity: item.quantity,
-              without_cylinder_qty: item.without_cylinder_qty,
-              cylinder_fee: item.cylinder_fee,
-            })),
-          },
+          items: { create: deliveryItemCreates },
           appliedDiscounts: {
             create: orderedDiscounts.map((discount, index) => ({
               discount: { connect: { discount_id: discount.discount_id } },

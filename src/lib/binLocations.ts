@@ -1,4 +1,4 @@
-export const BIN_LOCATION_HINT = "Use a bin ID such as SHELF-C2-01.";
+export const BIN_LOCATION_HINT = "Use a rack or bin ID such as RACK-A2 or SHELF-C2-01.";
 
 export function normalizeBinLocation(value: unknown): string | null {
   if (typeof value !== "string") return null;
@@ -20,5 +20,5 @@ export function realBinLocation(...values: unknown[]): string | null {
 }
 
 export function isBinLocation(value: string) {
-  return /^[A-Z0-9]+(?:-[A-Z0-9]+){2,}$/.test(value);
+  return /^(?:RACK|SHELF)-[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(value) || /^[A-Z0-9]+(?:-[A-Z0-9]+){2,}$/.test(value);
 }

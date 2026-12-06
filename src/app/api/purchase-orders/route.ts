@@ -8,6 +8,7 @@ import { purchaseOrderLineKey } from "@/lib/purchaseOrderLineKey";
 import { todayInManila } from "@/lib/dateOnly";
 import { realBinLocation } from "@/lib/binLocations";
 import { rejectMutationAfterXReport } from "@/lib/shiftMutationGuard";
+import { isNonNegativeCurrencyAmount } from "@/lib/formValidation";
 
 export async function GET(req: NextRequest) {
   try {
@@ -99,7 +100,7 @@ export async function POST(req: NextRequest) {
     if (items.length === 0) {
       return NextResponse.json({ error: "At least one item is required" }, { status: 400 });
     }
-    if (items.some((item) => !Number.isInteger(Number(item.quantity)) || Number(item.quantity) < 1 || !Number.isFinite(Number(item.unit_cost)) || Number(item.unit_cost) < 0)) {
+    if (items.some((item) => !Number.isInteger(Number(item.quantity)) || Number(item.quantity) < 1 || !isNonNegativeCurrencyAmount(item.unit_cost))) {
       return NextResponse.json({ error: "Each line needs a positive whole-number quantity and a valid unit cost." }, { status: 400 });
     }
 

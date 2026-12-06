@@ -18,6 +18,7 @@ import {
 import { rejectMutationAfterXReport } from "@/lib/shiftMutationGuard";
 import { calculateSellingPrice } from "@/lib/calc";
 import { createReserveStockBatch, FifoStockError, reversePurchaseOrderReserveBatches } from "@/lib/stockBatches";
+import { isNonNegativeCurrencyAmount } from "@/lib/formValidation";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -123,7 +124,9 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         : Number(submitted.received_qty);
       const requestedQty = batchMode ? line.received_qty + actualQty : actualQty;
       const status: LineStatus = line.quantity > 0 && requestedQty >= line.quantity ? "complete" : "back-order";
-      const unitCost = submitted.unit_cost === undefined ? Number(line.unit_cost) : Number(submitted.unit_cost);
+      const unitCost = submitted.unit_cost === undefined
+        ? Number(line.unit_cost)
+        : isNonNegativeCurrencyAmount(submitted.unit_cost) ? Number(submitted.unit_cost) : Number.NaN;
       const missing_qty = batchMode ? Math.max(0, line.quantity - requestedQty) : Number(submitted.missing_qty ?? 0);
       const damaged_qty = batchMode ? line.damaged_qty + Number(submitted.damaged_qty ?? 0) : Number(submitted.damaged_qty ?? 0);
       const excess_qty = batchMode ? Math.max(0, requestedQty - line.quantity) : Number(submitted.excess_qty ?? 0);

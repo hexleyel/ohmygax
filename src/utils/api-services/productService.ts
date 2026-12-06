@@ -5,7 +5,7 @@ async function readProductResponse(res: Response, fallbackMessage: string) {
     try {
       data = JSON.parse(text);
     } catch {
-      if (res.ok) throw new Error("The server returned an invalid response while saving the product.");
+      if (res.ok) throw new Error("The server returned an invalid response while handling the product request.");
     }
   }
   if (!res.ok) throw new Error(data?.error || fallbackMessage);
@@ -13,10 +13,17 @@ async function readProductResponse(res: Response, fallbackMessage: string) {
 }
 
 export async function listProducts(filters: Record<string, any> = {}) {
-  const params = new URLSearchParams(filters).toString();
-  const res = await fetch(`/api/products${params ? `?${params}` : ""}`);
-  if (!res.ok) throw new Error("Failed to load products");
-  return res.json();
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters ?? {})) {
+    if (value === undefined || value === null) continue;
+    if (!["string", "number", "boolean"].includes(typeof value)) continue;
+    const normalized = String(value).trim();
+    if (!normalized) continue;
+    params.set(key, normalized);
+  }
+  const query = params.toString();
+  const res = await fetch(`/api/products${query ? `?${query}` : ""}`);
+  return readProductResponse(res, "Failed to load products");
 }
 
 export async function createProduct(data: Record<string, any>) {

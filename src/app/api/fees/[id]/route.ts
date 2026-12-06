@@ -2,6 +2,7 @@
 import db from "@/lib/db";
 import { AuthError, requireAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
+import { isNonNegativeDecimal } from "@/lib/formValidation";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -17,9 +18,11 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
     if (!existing) return NextResponse.json({ error: "Fee not found." }, { status: 404 });
     const updatingStatus = Boolean(status);
     const name = String(body.name ?? existing.name).trim();
-    const amount = Number(body.amount ?? existing.amount);
+    const amountSource = body.amount === undefined ? Number(existing.amount) : body.amount;
+    const amountIsValid = isNonNegativeDecimal(amountSource);
+    const amount = amountIsValid ? Number(amountSource) : Number.NaN;
     const unitType = String(body.unit_type ?? existing.unit_type);
-    if (!name || name.length > 120 || !Number.isFinite(amount) || amount < 0 || amount > 9_999_999_999.99 || (unitType !== "flat" && unitType !== "per_lpg_unit")) {
+    if (!name || name.length > 120 || !amountIsValid || !Number.isFinite(amount) || amount < 0 || amount > 9_999_999_999.99 || (unitType !== "flat" && unitType !== "per_lpg_unit")) {
       return NextResponse.json({ error: "Enter a valid fee name, amount, and unit." }, { status: 400 });
     }
     const fee = await db.fee.update({ where: { fee_id: feeId }, data: updatingStatus

@@ -175,7 +175,11 @@ function ReportsPageView() {
     const pdfLines = rawLines.flatMap((line) => {
       const ascii = line.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^\x20-\x7E]/g, " ");
       const wrapped: string[] = ascii.match(/.{1,100}(?:\s|$)|.{1,100}/g) || [""];
-      return wrapped.map((part: string) => part.trim());
+      return wrapped.map((part: string) => {
+        const text = part.trim();
+        const money = text.match(/^(.*(?:Total|Value): )(-?[\d,]+\.\d{2})$/);
+        return money ? { text: money[1], amount: money[2] } : { text, amount: null };
+      });
     });
     const pages = Array.from({ length: Math.max(1, Math.ceil(pdfLines.length / 50)) }, (_, index) => pdfLines.slice(index * 50, (index + 1) * 50));
     const objects: string[] = [];
@@ -186,8 +190,14 @@ function ReportsPageView() {
     pages.forEach((lines, index) => {
       const pageId = pageObjectIds[index];
       const contentId = pageId + 1;
-      const textCommands = lines.map((line) => `(${line.replace(/([\\()])/g, "\\$1")}) Tj T*`).join("\n");
-      const stream = `BT\n/F1 10 Tf\n50 790 Td\n14 TL\n${textCommands}\nET`;
+      const textCommands = lines.map((line, lineIndex) => {
+        const escapePdf = (value: string) => value.replace(/([\\()])/g, "\\$1");
+        const y = 790 - lineIndex * 14;
+        if (!line.amount) return `1 0 0 1 50 ${y} Tm (${escapePdf(line.text)}) Tj`;
+        const amountWidth = line.amount.length * 5.5;
+        return `1 0 0 1 50 ${y} Tm (${escapePdf(line.text)}) Tj\n1 0 0 1 ${Math.max(50, 562 - amountWidth)} ${y} Tm (${escapePdf(line.amount)}) Tj`;
+      }).join("\n");
+      const stream = `BT\n/F1 10 Tf\n${textCommands}\nET`;
       objects[pageId] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 842] /Resources << /Font << /F1 3 0 R >> >> /Contents ${contentId} 0 R >>`;
       objects[contentId] = `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`;
     });
@@ -326,8 +336,8 @@ function ReportsPageView() {
       {(tab === "Sales" || tab === "Annual") && sales ? (
         <div className="space-y-4">
           <div className="grid gap-4 md:grid-cols-3">
-            <SummaryCard label="Total Sales" value={`₱${sales.totalSales.toFixed(2)}`} />
-            <SummaryCard label="Total VAT" value={`₱${sales.totalVat.toFixed(2)}`} />
+            <SummaryCard label="Total Sales" value={`₱${sales.totalSales.toFixed(2)}`} monetary />
+            <SummaryCard label="Total VAT" value={`₱${sales.totalVat.toFixed(2)}`} monetary />
             <SummaryCard label="Transactions" value={String(sales.transactionCount)} />
           </div>
           <div className="overflow-x-auto rounded-2xl border border-[#e2e8f0] bg-[#ffffff]">
@@ -340,7 +350,7 @@ function ReportsPageView() {
                   <th className="px-4 py-3">Product Code</th>
                   <th className="px-4 py-3">Product</th>
                   <th className="px-4 py-3">Qty Sold</th>
-                  <th className="px-4 py-3">Revenue</th>
+                  <th className="px-4 py-3 whitespace-nowrap text-right">Revenue</th>
                 </tr>
               </thead>
               <tbody>
@@ -351,7 +361,7 @@ function ReportsPageView() {
                     <td className="px-4 py-3">{p.sku}</td>
                     <td className="px-4 py-3">{p.name}</td>
                     <td className="px-4 py-3">{p.qty}</td>
-                    <td className="px-4 py-3 tabular-nums text-slate-900">₱{p.revenue.toFixed(2)}</td>
+                    <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-slate-900">₱{p.revenue.toFixed(2)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -369,7 +379,7 @@ function ReportsPageView() {
                 <th className="px-4 py-3">TXN</th>
                 <th className="px-4 py-3">Cashier</th>
                 <th className="px-4 py-3">Method</th>
-                <th className="px-4 py-3">Total</th>
+                <th className="whitespace-nowrap px-4 py-3 text-right">Total</th>
               </tr>
             </thead>
             <tbody>
@@ -378,7 +388,7 @@ function ReportsPageView() {
                   <td className="px-4 py-3 text-blue-600">#{t.transaction_id}</td>
                   <td className="px-4 py-3">{t.user.full_name}</td>
                   <td className="px-4 py-3 uppercase">{t.payment_method}</td>
-                  <td className="px-4 py-3">₱{Number(t.total_amount).toFixed(2)}</td>
+                  <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">₱{Number(t.total_amount).toFixed(2)}</td>
                 </tr>
               ))}
             </tbody>
@@ -397,7 +407,7 @@ function ReportsPageView() {
                 <th className="px-4 py-3">Delivery #</th>
                 <th className="px-4 py-3">Customer</th>
                 <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3">Total</th>
+                <th className="whitespace-nowrap px-4 py-3 text-right">Total</th>
               </tr>
             </thead>
             <tbody>
@@ -406,7 +416,7 @@ function ReportsPageView() {
                   <td className="px-4 py-3">#{d.delivery_id}</td>
                   <td className="px-4 py-3">{d.customer.name}</td>
                   <td className="px-4 py-3 capitalize">{d.status.replace("_", " ")}</td>
-                  <td className="px-4 py-3">₱{Number(d.total_amount).toFixed(2)}</td>
+                  <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">₱{Number(d.total_amount).toFixed(2)}</td>
                 </tr>
               ))}
             </tbody>
@@ -439,7 +449,7 @@ function ReportsPageView() {
             <thead className="bg-[#f1f5f9] text-slate-500"><tr>
               <th className="px-4 py-3">Date / Time</th><th className="px-4 py-3">Product</th>
               <th className="px-4 py-3">Movement / Action</th><th className="px-4 py-3">Quantity Change</th>
-              <th className="px-4 py-3">Resulting Stock</th><th className="px-4 py-3">Min</th><th className="px-4 py-3">Value</th>
+              <th className="px-4 py-3">Resulting Stock</th><th className="px-4 py-3">Min</th><th className="min-w-[10rem] whitespace-nowrap px-4 py-3 text-right">Value</th>
             </tr></thead>
             <tbody>
               {stockHistoryLoading ? <tr><td colSpan={7} className="px-4 py-6 text-center text-slate-500">Loading stock history...</td></tr> : null}
@@ -450,7 +460,7 @@ function ReportsPageView() {
                 <td className="px-4 py-3"><span>{movement.movement_action || String(movement.movement_type).replaceAll("_", " ")}</span>{movement.reason ? <span className="block text-xs text-slate-400">{movement.reason}</span> : null}</td>
                 <td className={`px-4 py-3 tabular-nums ${movement.quantity_change > 0 ? "text-emerald-700" : movement.quantity_change < 0 ? "text-red-600" : "text-slate-600"}`}>{movement.quantity_change > 0 ? "+" : ""}{movement.quantity_change}</td>
                 <td className="px-4 py-3 tabular-nums">{movement.resulting_stock}</td><td className="px-4 py-3 tabular-nums">{movement.min_stock}</td>
-                <td className="px-4 py-3 tabular-nums">PHP {Number(movement.value || 0).toFixed(2)}</td>
+                <td className="min-w-[10rem] whitespace-nowrap px-4 py-3 text-right tabular-nums">PHP {Number(movement.value || 0).toFixed(2)}</td>
               </tr>)}
             </tbody>
           </table>
@@ -467,7 +477,7 @@ function ReportsPageView() {
                 <th className="px-4 py-3">PO #</th>
                 <th className="px-4 py-3">Supplier</th>
                 <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3">Total</th>
+                <th className="whitespace-nowrap px-4 py-3 text-right">Total</th>
               </tr>
             </thead>
             <tbody>
@@ -476,7 +486,7 @@ function ReportsPageView() {
                     <td className="px-4 py-3">#{o.po_id}</td>
                     <td className="px-4 py-3">{o.supplier.name}</td>
                     <td className="px-4 py-3 capitalize">{o.status === "back-order" ? "Back Order" : o.status}</td>
-                    <td className="px-4 py-3">₱{Number(o.total_amount).toFixed(2)}</td>
+                    <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">₱{Number(o.total_amount).toFixed(2)}</td>
                   </tr>
                 ))}
             </tbody>
@@ -489,11 +499,11 @@ function ReportsPageView() {
   );
 }
 
-function SummaryCard({ label, value }: { label: string; value: string }) {
+function SummaryCard({ label, value, monetary = false }: { label: string; value: string; monetary?: boolean }) {
   return (
     <div className="rounded-2xl border border-[#e2e8f0] bg-[#ffffff] p-5">
       <p className="text-sm text-slate-500">{label}</p>
-      <p className="mt-2 text-2xl font-semibold text-blue-600">{value}</p>
+      <p className={`mt-2 text-2xl font-semibold text-blue-600 ${monetary ? "whitespace-nowrap text-right tabular-nums" : ""}`}>{value}</p>
     </div>
   );
 }

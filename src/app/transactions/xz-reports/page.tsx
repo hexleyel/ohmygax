@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { generateXReport, generateZReport, getXReport } from "@/utils/api-services/reportService";
+import { generateXReport, generateZReport, getXReport, getZReport } from "@/utils/api-services/reportService";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import { useSession } from "@/context/SessionContext";
 import { formatDateTimeMDY } from "@/lib/format";
@@ -38,6 +38,7 @@ export default function XZReportsPage() {
   const { user, loading: sessionLoading, logout } = useSession();
   const [summary, setSummary] = useState<Summary | null>(null);
   const [zResult, setZResult] = useState<Summary | null>(null);
+  const [zStatus, setZStatus] = useState<{ canGenerateZ: boolean; zReportGenerated: boolean; xReportCount: number; openShift?: Summary["openShift"] } | null>(null);
   const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
   const [generatingX, setGeneratingX] = useState(false);
@@ -68,13 +69,30 @@ export default function XZReportsPage() {
     }
   }
 
+  async function refreshZ() {
+    if (user?.role !== "admin") return;
+    try {
+      const result = await getZReport();
+      setZStatus(result);
+      setZResult(result.zReportGenerated ? result as Summary : null);
+    } catch {
+      // The Z endpoint independently enforces administrator access.
+    }
+  }
+
   useEffect(() => {
     void load();
-    const refresh = () => { void refreshSummary(); };
+    void refreshZ();
+    const refresh = () => { void refreshSummary(); void refreshZ(); };
     const timer = window.setInterval(refresh, 5000);
     window.addEventListener("focus", refresh);
     return () => { window.clearInterval(timer); window.removeEventListener("focus", refresh); };
-  }, []);
+  }, [user?.role]);
+
+  useEffect(() => {
+    const defaultSignature = summary?.cashierName || (user?.role === "admin" ? user.full_name : "");
+    if (!cashierSignature && defaultSignature) setCashierSignature(defaultSignature);
+  }, [summary?.cashierName, user?.role, user?.full_name]);
 
   async function handleGenerateZ() {
     setGenerating(true);
@@ -82,11 +100,13 @@ export default function XZReportsPage() {
     try {
       const result = await generateZReport();
       setZResult(result);
+      setZStatus((current) => ({ canGenerateZ: false, zReportGenerated: true, xReportCount: current?.xReportCount ?? 0, openShift: null }));
       setConfirmOpen(false);
       load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to generate Z report");
       setConfirmOpen(false);
+      void refreshZ();
     } finally {
       setGenerating(false);
     }
@@ -115,8 +135,11 @@ export default function XZReportsPage() {
   }
 
   function printXReport() {
+    document.body.dataset.printReport = "x";
     const shouldLogoutAfterPrint = isCashier && Boolean(summary?.generatedAt) && Boolean(summary?.dailyLock?.locked);
     if (!shouldLogoutAfterPrint) {
+      const cleanup = () => { delete document.body.dataset.printReport; window.removeEventListener("afterprint", cleanup); };
+      window.addEventListener("afterprint", cleanup);
       window.print();
       return;
     }
@@ -129,6 +152,7 @@ export default function XZReportsPage() {
       if (completed) return;
       completed = true;
       window.removeEventListener("afterprint", finishPrint);
+      delete document.body.dataset.printReport;
       if (fallbackTimer !== undefined) window.clearTimeout(fallbackTimer);
       void logout();
     };
@@ -145,12 +169,19 @@ export default function XZReportsPage() {
     });
   }
 
+  function printZReport() {
+    document.body.dataset.printReport = "z";
+    const cleanup = () => { delete document.body.dataset.printReport; window.removeEventListener("afterprint", cleanup); };
+    window.addEventListener("afterprint", cleanup);
+    window.print();
+  }
+
   const isAdmin = user?.role === "admin";
   const isCashier = user?.role === "cashier";
   const xReportLocked = Boolean(summary?.dailyLock?.locked);
   const xReportGenerated = Boolean(summary?.generatedAt);
   const xReportShiftOpen = summary?.shiftStatus?.toLowerCase() === "open" || (isAdmin && Boolean(summary?.openShift));
-  const canGenerate = isAdmin && Boolean(summary?.canGenerateZ);
+  const canGenerate = isAdmin && Boolean(zStatus?.canGenerateZ);
 
   return (
     <div className="min-h-screen bg-slate-50 p-6 text-slate-900">
@@ -180,6 +211,11 @@ export default function XZReportsPage() {
               </span>
             </div>
             <div id="x-report-print" className="rounded-lg bg-white">
+              <div className="print-only mb-3 text-center">
+                <p className="text-lg font-bold uppercase">OHMYGAS — X Report</p>
+                <p className="text-xs">Island Gas LPG Store · Kalibo, Aklan</p>
+                {summary?.generatedAt ? <p className="mt-1 text-xs">{formatDateTimeMDY(summary.generatedAt)} · Session #{summary.sessionId}</p> : null}
+              </div>
               {summary?.cashierName ? <p className="mb-1 text-xs text-slate-500">Cashier: {summary.cashierName}</p> : null}
               {summary?.generatedAt ? <p className="mb-3 text-xs text-slate-500">Generated: {formatDateTimeMDY(summary.generatedAt)} · Session #{summary.sessionId}</p> : null}
               <SummaryTable summary={summary} />
@@ -192,16 +228,16 @@ export default function XZReportsPage() {
                     <button type="button" disabled={!cashierSignature.trim()} onClick={printXReport} className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">Sign &amp; Print</button>
                   </div>
                   <p className="text-sm text-slate-700">Typed signature: <span className="font-semibold">{cashierSignature || "____________________________"}</span></p>
-                  <div className="mt-10 grid grid-cols-2 gap-10 text-center text-xs text-slate-600">
+                  <div className="signature-lines mt-10 grid grid-cols-2 gap-10 text-center text-xs text-slate-600">
                     <div className="border-t border-slate-500 pt-2">Cashier Signature</div>
                     <div className="border-t border-slate-500 pt-2">Received / Verified By (Admin/Supervisor) / Date</div>
                   </div>
                 </div>
               ) : null}
             </div>
-            {(isCashier || isAdmin) && !xReportGenerated && !xReportLocked ? (
-              <button type="button" onClick={() => setConfirmXOpen(true)} disabled={generatingX || loading || xReportShiftOpen || !summary?.canGenerateX} className="no-print mt-4 w-full rounded-lg bg-blue-600 px-4 py-2.5 font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50">
-                {generatingX ? "Generating…" : "Generate X Report"}
+            {(isCashier || isAdmin) ? (
+              <button type="button" onClick={() => setConfirmXOpen(true)} disabled={generatingX || loading || xReportShiftOpen || !summary?.canGenerateX || xReportLocked || xReportGenerated} className="no-print mt-4 w-full rounded-lg bg-blue-600 px-4 py-2.5 font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50">
+                {xReportLocked || xReportGenerated ? "X-Report Already Generated Today" : generatingX ? "Generating…" : "Generate X Report"}
               </button>
             ) : null}
             {(isCashier || isAdmin) && !xReportGenerated && !xReportLocked && summary ? (
@@ -213,11 +249,11 @@ export default function XZReportsPage() {
                     : <>No closed shift is available for an X-Report today. Close the shift and count/submit cash in <Link href="/transactions/cash-management" className="font-semibold underline">Cash Management</Link> first.</>}
               </div>
             ) : null}
-            {isCashier && xReportLocked ? <p className="no-print mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">Shift ended for {summary?.dailyLock?.date}. Cashier operations reset tomorrow.</p> : null}
+            {(isCashier || isAdmin) && xReportLocked ? <p className="no-print mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">You have already generated your X-Report for {summary?.dailyLock?.date}. Transactions and shifts are locked until tomorrow.</p> : null}
           </div>
 
           {/* ---------------- Z REPORT ---------------- */}
-          <div className="rounded-2xl border border-[#e2e8f0] bg-white p-5">
+          {isAdmin ? <div className="rounded-2xl border border-[#e2e8f0] bg-white p-5">
             <div className="mb-4 flex items-center justify-between">
               <p className="text-sm font-semibold uppercase tracking-wide text-slate-600">
                 Z Report
@@ -227,26 +263,31 @@ export default function XZReportsPage() {
               </span>
             </div>
             {zResult ? (
-              <div id="printable-receipt">
+              <div id="z-report-print" className="rounded-lg bg-white">
                 <div className="mb-3 hidden text-center print:block">
                   <p className="text-sm font-semibold uppercase">OHMYGAS — Z Report</p>
                   <p className="text-xs">Island Gas LPG Store · Kalibo, Aklan</p>
                 </div>
+                {zResult.generatedAt ? <p className="print-only mb-1 text-center text-xs">{formatDateTimeMDY(zResult.generatedAt)} · Session #{zResult.sessionId}</p> : null}
+                {zResult.cashierName ? <p className="mb-1 text-xs text-slate-500">Cashier: {zResult.cashierName}</p> : null}
                 <SummaryTable summary={zResult} />
+                <div className="signature-lines mt-10 grid grid-cols-1 gap-10 text-center text-xs text-slate-600">
+                  <div className="border-t border-slate-500 pt-2">Received / Verified By (Admin/Supervisor) / Date</div>
+                </div>
+                <div className="no-print mt-4 flex flex-wrap items-end gap-3">
+                  <button type="button" onClick={printZReport} className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white">Sign &amp; Print</button>
+                </div>
               </div>
             ) : (
               <p className="mb-4 text-sm text-slate-500">Not generated yet.</p>
             )}
 
-            {!isAdmin ? (
-              <div className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                Only administrators can generate end-of-day Z-Reports.
-              </div>
-            ) : null}
+            {zStatus?.zReportGenerated && !zResult ? <div className="mb-3 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">Z-Report has already been generated for today.</div> : null}
+            {!zStatus?.zReportGenerated && (zStatus?.xReportCount ?? 0) === 0 ? <div className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">At least one X-Report (Cashier or Admin) must be generated today before generating the Z-Report.</div> : null}
 
-            {isAdmin && summary?.openShift && !zResult ? (
+            {zStatus?.openShift && !zResult ? (
               <div className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                Active shift #{summary.openShift.sessionId} for {summary.openShift.userName} is still open. Close it and enter the actual cash counted in{" "}
+                Active shift #{zStatus.openShift?.sessionId} for {zStatus.openShift?.userName} is still open. Close it and enter the actual cash counted in{" "}
                 <Link href="/transactions/cash-management" className="font-semibold underline">
                   Cash Management
                 </Link>{" "}
@@ -254,44 +295,27 @@ export default function XZReportsPage() {
               </div>
             ) : null}
 
-            <p className="mb-3 text-xs text-red-600">
-              ⚠ This will reset today&apos;s transaction counter
-            </p>
+            {!zResult && !zStatus?.zReportGenerated ? <p className="mb-3 text-xs text-red-600">This locks in the combined totals from all X-Reports generated today.</p> : null}
 
             <div className="no-print flex gap-2">
               <button
                 type="button"
                 onClick={() => setConfirmOpen(true)}
-                disabled={generating || !canGenerate || user?.role !== "admin"}
+                disabled={generating || !canGenerate || zStatus?.zReportGenerated || user?.role !== "admin"}
                 className="flex-1 rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {generating ? "Generating…" : "Generate Z Report"}
+                {zStatus?.zReportGenerated ? "Z-Report Already Generated Today" : generating ? "Generating…" : "Generate Z Report"}
               </button>
-              {zResult ? (
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="flex-1 rounded-lg border border-[#e2e8f0] px-4 py-2 text-sm font-semibold text-slate-600 transition hover:border-blue-600 hover:text-blue-700"
-                >
-                  Save / Export PDF
-                </button>
-              ) : null}
             </div>
 
-            {zResult ? (
-              <p className="mt-2 text-center text-[11px] text-slate-400">
-                Saved to Z-Report History. Use Save / Export PDF and choose
-                &quot;Save as PDF&quot; as the destination.
-              </p>
-            ) : null}
-          </div>
+          </div> : null}
         </div>
       )}
 
       <ConfirmDialog
         open={confirmOpen}
         title="Generate Z report?"
-        message="This locks in the end-of-day totals and resets the transaction counter. It cannot be undone."
+        message="This locks in the combined totals from all X-Reports generated today. It cannot be undone."
         confirmLabel="Yes, generate"
         cancelLabel="Go back"
         tone="danger"
@@ -310,10 +334,39 @@ export default function XZReportsPage() {
         onCancel={() => setConfirmXOpen(false)}
       />
       <style jsx global>{`
+        @page xzReport { size: A4 portrait; margin: 12mm; }
         @media print {
           body * { visibility: hidden !important; }
-          #x-report-print, #x-report-print * { visibility: visible !important; }
-          #x-report-print { display: block !important; position: fixed !important; inset: 0 auto auto 0 !important; width: 100% !important; padding: 16mm !important; background: #fff !important; color: #111827 !important; }
+          body[data-print-report="x"] #x-report-print,
+          body[data-print-report="x"] #x-report-print *,
+          body[data-print-report="z"] #z-report-print,
+          body[data-print-report="z"] #z-report-print * { visibility: visible !important; }
+          #x-report-print, #z-report-print {
+            page: xzReport !important;
+            display: block !important;
+            position: fixed !important;
+            inset: 0 !important;
+            width: 100% !important;
+            height: auto !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            overflow: visible !important;
+            border: 0 !important;
+            border-radius: 0 !important;
+            box-shadow: none !important;
+            background: #fff !important;
+            color: #111 !important;
+            font: 10pt/1.35 Arial, Helvetica, sans-serif !important;
+          }
+          #x-report-print *, #z-report-print * { color: #111 !important; }
+          #x-report-print .print-only, #z-report-print .print-only { display: block !important; }
+          #z-report-print .hidden { display: block !important; }
+          #x-report-print .space-y-2 > :not(:first-child),
+          #z-report-print .space-y-2 > :not(:first-child) { margin-top: 2mm !important; }
+          #x-report-print .border-dashed, #z-report-print .border-dashed { border-color: #555 !important; }
+          #x-report-print .signature-lines, #z-report-print .signature-lines,
+          #x-report-print > div, #z-report-print > div { break-inside: avoid !important; page-break-inside: avoid !important; }
+          #x-report-print span, #z-report-print span { overflow-wrap: anywhere; }
           .no-print { display: none !important; }
         }
       `}</style>

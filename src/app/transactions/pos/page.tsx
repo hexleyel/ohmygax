@@ -66,6 +66,15 @@ export default function PosPage() {
   const [discounts, setDiscounts] = useState<CatalogDiscount[]>([]);
   const [selectedDiscountIds, setSelectedDiscountIds] = useState<number[]>([]);
   const [discountChoice, setDiscountChoice] = useState("");
+  const [discountOverrideEnabled, setDiscountOverrideEnabled] = useState<Record<number, boolean>>({});
+  const [discountOverrideAmounts, setDiscountOverrideAmounts] = useState<Record<number, string>>({});
+  const [discountOverrideTokens, setDiscountOverrideTokens] = useState<Record<number, string>>({});
+  const [discountModalId, setDiscountModalId] = useState<number | null>(null);
+  const [discountModalAmount, setDiscountModalAmount] = useState("");
+  const [discountModalPin, setDiscountModalPin] = useState("");
+  const [discountModalError, setDiscountModalError] = useState("");
+  const [discountModalBusy, setDiscountModalBusy] = useState(false);
+  const [discountModalNewSelection, setDiscountModalNewSelection] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<"cash" | "gcash">("cash");
   const [cashInput, setCashInput] = useState("");
   const [gcashMobile, setGcashMobile] = useState("");
@@ -180,19 +189,40 @@ export default function PosPage() {
 
   const cartLines = Object.values(cart);
   const itemCount = cartLines.reduce((sum, l) => sum + l.quantity, 0);
-  const hasLpgItems = cartLines.some((line) => line.quantity > 0 && isCylinderProduct({ category: line.product.category, sku: line.product.sku, name: line.product.name }));
+  const qualifyingLpgUnits = cartLines.reduce((sum, line) => sum + (isCylinderProduct({ category: line.product.category, sku: line.product.sku, name: line.product.name }) ? line.quantity : 0), 0);
+  const hasLpgItems = qualifyingLpgUnits > 0;
 
   const configuredVatRate = Number(settings.vat_rate);
   const vatRate = Number.isFinite(configuredVatRate) ? configuredVatRate : 12;
   const selectedDiscounts = useMemo(
-    () => selectedDiscountIds.map((id) => discounts.find((discount) => discount.discount_id === id)).filter((discount): discount is CatalogDiscount => Boolean(discount)),
-    [discounts, selectedDiscountIds],
+    () => selectedDiscountIds.map((id) => discounts.find((discount) => discount.discount_id === id)).filter((discount): discount is CatalogDiscount => Boolean(discount && (!discount.threshold_units || qualifyingLpgUnits >= discount.threshold_units))),
+    [discounts, selectedDiscountIds, qualifyingLpgUnits],
   );
   const availableDiscounts = discounts.filter((discount) => discount.status === "ACTIVE" && !selectedDiscountIds.includes(discount.discount_id));
-
+  useEffect(() => {
+    const eligibleIds = new Set(selectedDiscounts.map((discount) => discount.discount_id));
+    const removedIds = selectedDiscountIds.filter((id) => !eligibleIds.has(id));
+    if (!removedIds.length) return;
+    setSelectedDiscountIds((current) => current.filter((id) => eligibleIds.has(id)));
+    setDiscountOverrideEnabled((current) => Object.fromEntries(Object.entries(current).filter(([id]) => eligibleIds.has(Number(id)))));
+    setDiscountOverrideAmounts((current) => Object.fromEntries(Object.entries(current).filter(([id]) => eligibleIds.has(Number(id)))));
+    setDiscountOverrideTokens((current) => Object.fromEntries(Object.entries(current).filter(([id]) => eligibleIds.has(Number(id)))));
+    if (discountModalId !== null && removedIds.includes(discountModalId)) {
+      setDiscountModalId(null);
+      setDiscountModalNewSelection(false);
+      setDiscountModalPin("");
+      setDiscountModalError("");
+    }
+  }, [selectedDiscounts, selectedDiscountIds, discountModalId]);
   useEffect(() => {
     if (!hasLpgItems) {
       setSelectedDiscountIds([]);
+      setDiscountOverrideEnabled({});
+      setDiscountOverrideAmounts({});
+      setDiscountOverrideTokens({});
+      setDiscountModalId(null);
+      setDiscountModalNewSelection(false);
+      setDiscountModalPin("");
       setDiscountChoice("");
     }
   }, [hasLpgItems]);
@@ -200,26 +230,105 @@ export default function PosPage() {
   // Reuses the exact same math the server uses at checkout, so the preview
   // shown here can never drift from what actually gets charged.
   const totals = useMemo(() => {
-      const calculated = calculateCartTotals(
-        cartLines.map((l) => ({
+      const lines = cartLines.map((l) => ({
           quantity: l.quantity,
           unitPrice: l.unitPrice,
           returnedCylinderQty: l.withoutCylinderQty,
           cylinderEligible: isCylinderProduct({ category: l.product.category, sku: l.product.sku, name: l.product.name }),
-        })),
-        {
+        }));
+      const discountRules = selectedDiscounts.map((discount) => ({ ...discount, value: Number(discount.value) }));
+      const common = {
           vatRate,
           cylinderFee: settings.cylinder_exchange_fee_archived === "true" ? 0 : Number(settings.cylinder_exchange_fee || 0),
-          catalogDiscounts: selectedDiscounts.map((discount) => ({ ...discount, value: Number(discount.value) })),
-        },
-      );
+          catalogDiscounts: discountRules,
+        };
+      const defaults = calculateCartTotals(lines, common);
+      const calculated = calculateCartTotals(lines, {
+        ...common,
+        discountAmountOverrides: Object.fromEntries(selectedDiscounts.filter((discount) => discountOverrideEnabled[discount.discount_id]).map((discount) => [discount.discount_id, Number(discountOverrideAmounts[discount.discount_id] ?? defaults.appliedDiscounts.find((line) => line.discount_id === discount.discount_id)?.amount ?? 0)])),
+      });
       const lpgUnits = cartLines.reduce((sum, line) => sum + (isCylinderProduct({ category: line.product.category, sku: line.product.sku, name: line.product.name }) ? line.quantity : 0), 0);
       const appliedFees = customFees.map((fee) => ({ ...fee, amount: Number((Number(fee.amount) * (fee.unit_type === "per_lpg_unit" ? lpgUnits : 1)).toFixed(2)) }));
       const extra = appliedFees.reduce((sum, fee) => sum + Number(fee.amount), 0);
-      return { ...calculated, customFees: appliedFees, total: Number((calculated.total + extra).toFixed(2)) };
+      return { ...calculated, defaultAppliedDiscounts: defaults.appliedDiscounts, customFees: appliedFees, total: Number((calculated.total + extra).toFixed(2)) };
     },
-    [cartLines, settings, selectedDiscounts, vatRate, customFees],
+    [cartLines, settings, selectedDiscounts, vatRate, customFees, discountOverrideEnabled, discountOverrideAmounts],
   );
+
+  const discountModal = selectedDiscounts.find((discount) => discount.discount_id === discountModalId) ?? null;
+  const discountModalDefault = discountModal ? totals.defaultAppliedDiscounts.find((line) => line.discount_id === discountModal.discount_id)?.amount ?? 0 : 0;
+  const discountModalIndex = discountModal ? selectedDiscounts.findIndex((discount) => discount.discount_id === discountModal.discount_id) : -1;
+  const discountModalLpgBase = cartLines.reduce((sum, line) => sum + (isCylinderProduct({ category: line.product.category, sku: line.product.sku, name: line.product.name }) ? line.quantity * line.unitPrice : 0), 0);
+  const discountModalMax = discountModal ? Math.max(0, discountModalLpgBase - totals.appliedDiscounts.slice(0, discountModalIndex).reduce((sum, line) => sum + line.amount, 0)) : 0;
+  function closeDiscountModal() {
+    if (discountModalBusy) return;
+    if (discountModalNewSelection && discountModalId !== null) {
+      const id = discountModalId;
+      setSelectedDiscountIds((current) => current.filter((selectedId) => selectedId !== id));
+      setDiscountOverrideEnabled((current) => { const next = { ...current }; delete next[id]; return next; });
+      setDiscountOverrideAmounts((current) => { const next = { ...current }; delete next[id]; return next; });
+      setDiscountOverrideTokens((current) => { const next = { ...current }; delete next[id]; return next; });
+    }
+    setDiscountModalId(null);
+    setDiscountModalNewSelection(false);
+    setDiscountModalPin("");
+    setDiscountModalError("");
+  }
+
+  function openDiscountModal(discountId: number) {
+    const appliedAmount = totals.appliedDiscounts.find((line) => line.discount_id === discountId)?.amount ?? 0;
+    const defaultAmount = totals.defaultAppliedDiscounts.find((line) => line.discount_id === discountId)?.amount ?? appliedAmount;
+    const modalAmount = discountOverrideEnabled[discountId] ? discountOverrideAmounts[discountId] ?? defaultAmount.toFixed(2) : defaultAmount.toFixed(2);
+    setDiscountModalAmount(modalAmount);
+    setDiscountModalPin("");
+    setDiscountModalError("");
+    setDiscountModalId(discountId);
+    setDiscountModalNewSelection(false);
+  }
+
+  async function applyDiscountModal() {
+    if (!discountModal) return;
+    const parsedAmount = Number(discountModalAmount);
+    if (!Number.isFinite(parsedAmount) || parsedAmount < 0 || parsedAmount > discountModalMax || Math.round(parsedAmount * 100) !== parsedAmount * 100) return;
+    let authorization = "";
+    if (!/^\d{6}$/.test(discountModalPin)) {
+      setDiscountModalError("Enter the 6-digit Administrator PIN to apply this discount.");
+      return;
+    }
+    {
+      setDiscountModalBusy(true);
+      setDiscountModalError("");
+      try {
+        const response = await fetch("/api/auth/verify-admin-pin", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pin: discountModalPin, override_type: "discount", discount_id: discountModal.discount_id, amount: parsedAmount }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || `Could not authorize the discount override (${response.status}).`);
+        authorization = String(data.authorization || "");
+        if (!authorization) throw new Error("The server did not return a discount override authorization.");
+      } catch (error) {
+        setDiscountModalError(error instanceof Error ? error.message : "Unable to verify Administrator PIN.");
+        setDiscountModalBusy(false);
+        return;
+      }
+      setDiscountModalBusy(false);
+    }
+    if (Math.round(parsedAmount * 100) === Math.round(discountModalDefault * 100)) {
+      setDiscountOverrideEnabled((current) => ({ ...current, [discountModal.discount_id]: false }));
+      setDiscountOverrideAmounts((current) => ({ ...current, [discountModal.discount_id]: discountModalDefault.toFixed(2) }));
+      setDiscountOverrideTokens((current) => ({ ...current, [discountModal.discount_id]: authorization }));
+    } else {
+      setDiscountOverrideEnabled((current) => ({ ...current, [discountModal.discount_id]: true }));
+      setDiscountOverrideAmounts((current) => ({ ...current, [discountModal.discount_id]: parsedAmount.toFixed(2) }));
+      setDiscountOverrideTokens((current) => ({ ...current, [discountModal.discount_id]: authorization }));
+    }
+    setDiscountModalId(null);
+    setDiscountModalNewSelection(false);
+    setDiscountModalPin("");
+    setDiscountModalError("");
+  }
 
   const cashReceived = Number(cashInput || 0);
   const changeDue = cashReceived - totals.total;
@@ -457,7 +566,13 @@ export default function PosPage() {
         cash_received: paymentMethod === "cash" ? cashReceived : undefined,
         gcash_mobile: paymentMethod === "gcash" ? gcashMobile.trim() : undefined,
         gcash_reference: paymentMethod === "gcash" ? gcashRef.trim() : undefined,
-        discount_ids: selectedDiscountIds,
+        discount_ids: selectedDiscounts.map((discount) => discount.discount_id),
+        discount_overrides: selectedDiscounts.map(({ discount_id }) => ({
+          discount_id,
+          enabled: Boolean(discountOverrideEnabled[discount_id]),
+          amount: discountOverrideEnabled[discount_id] ? Number(discountOverrideAmounts[discount_id]) : totals.defaultAppliedDiscounts.find((line) => line.discount_id === discount_id)?.amount ?? 0,
+          authorization: discountOverrideTokens[discount_id],
+        })),
       });
       setReceipt({
         ...data,
@@ -472,6 +587,9 @@ export default function PosPage() {
       setGcashMobile("");
       setGcashRef("");
       setSelectedDiscountIds([]);
+      setDiscountOverrideEnabled({});
+      setDiscountOverrideAmounts({});
+      setDiscountOverrideTokens({});
       setDiscountChoice("");
       listProducts().then(setProducts);
     } catch (err) {
@@ -487,7 +605,7 @@ export default function PosPage() {
         <div className="flex min-w-0 flex-col">
           {dailyLock ? (
             <div className="mb-2 flex w-full flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5">
-              <p className="text-sm text-amber-900"><strong>Your shift ended for today ({formatDateMDY(dailyLock.date)}).</strong> Cashier operations reset tomorrow.</p>
+              <p className="text-sm text-amber-900"><strong>You have already generated your X-Report for today ({formatDateMDY(dailyLock.date)}).</strong> Transactions are locked until tomorrow.</p>
               <Link href="/transactions/xz-reports" className="shrink-0 rounded-lg bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-700">View X-Report</Link>
             </div>
           ) : shiftOpen !== true ? (
@@ -601,7 +719,7 @@ export default function PosPage() {
                 <tbody className="block min-h-0 overflow-visible">
                   {cartLines.length === 0 ? (
                     <tr className="grid grid-cols-[minmax(0,1fr)_132px_95px_110px]"><td colSpan={4} className="px-3 py-8 text-center text-sm text-slate-500">Tap a product to add it to the order.</td></tr>
-                  ) : cartLines.map((line) => (
+              ) : cartLines.map((line) => (
                     <tr key={line.product.product_id} className="grid grid-cols-[minmax(0,1fr)_132px_95px_110px] items-center border-b border-slate-100">
                       <td className="min-w-0 px-2 py-2">
                         <p className="truncate font-semibold text-slate-800" title={line.product.name}>{line.product.name}</p>
@@ -623,7 +741,7 @@ export default function PosPage() {
                       </td>
                       <td className="whitespace-nowrap px-2 py-2 text-right text-xs font-semibold tabular-nums text-slate-900">{peso(line.quantity * line.unitPrice)}</td>
                     </tr>
-                  ))}
+              ))}
                 </tbody>
               </table>
             </div>
@@ -726,22 +844,38 @@ export default function PosPage() {
           <label className="mb-4 block text-xs font-semibold uppercase tracking-wide text-slate-500">Discount
             <select value={discountChoice} onChange={(event) => {
               const id = Number(event.target.value);
-              if (id && !selectedDiscountIds.includes(id) && availableDiscounts.some((discount) => discount.discount_id === id)) {
+              const selected = availableDiscounts.find((discount) => discount.discount_id === id);
+              if (selected && !selectedDiscountIds.includes(id)) {
                 setSelectedDiscountIds((current) => [...current, id]);
+                const nextDiscounts = [...selectedDiscounts, selected].map((discount) => ({ ...discount, value: Number(discount.value) }));
+                const defaults = calculateCartTotals(cartLines.map((line) => ({ quantity: line.quantity, unitPrice: line.unitPrice, returnedCylinderQty: line.withoutCylinderQty, cylinderEligible: isCylinderProduct({ category: line.product.category, sku: line.product.sku, name: line.product.name }) })), { vatRate, cylinderFee: settings.cylinder_exchange_fee_archived === "true" ? 0 : Number(settings.cylinder_exchange_fee || 0), catalogDiscounts: nextDiscounts });
+                const defaultAmount = defaults.appliedDiscounts.find((line) => line.discount_id === id)?.amount ?? 0;
+                setDiscountModalAmount(defaultAmount.toFixed(2));
+                setDiscountModalPin("");
+                setDiscountModalError("");
+                setDiscountModalId(id);
+                setDiscountModalNewSelection(true);
               }
               setDiscountChoice("");
             }} disabled={shiftOpen !== true || Boolean(dailyLock) || !hasLpgItems || availableDiscounts.length === 0} className="mt-1 h-11 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm font-normal normal-case tracking-normal text-slate-900 disabled:bg-slate-50">
               <option value="">{availableDiscounts.length ? "Select a discount" : "No more discounts available"}</option>
-              {availableDiscounts.map((discount) => <option key={discount.discount_id} value={discount.discount_id}>{discount.name} ({discount.type === "PERCENTAGE" ? `${discount.value}%` : peso(Number(discount.value))})</option>)}
+              {availableDiscounts.map((discount) => {
+                const thresholdMet = !discount.threshold_units || qualifyingLpgUnits >= discount.threshold_units;
+                return <option key={discount.discount_id} value={discount.discount_id} disabled={!thresholdMet}>{discount.name} ({discount.type === "PERCENTAGE" ? `${discount.value}%` : peso(Number(discount.value))}){thresholdMet ? "" : ` — requires ${discount.threshold_units} units`}</option>;
+              })}
             </select>
           </label>
           {!hasLpgItems ? <p className="-mt-3 mb-4 text-xs font-normal normal-case tracking-normal text-slate-500">Discounts apply to LPG items only</p> : null}
           {selectedDiscounts.length ? <div className="mb-4 space-y-2" aria-label="Applied discounts">
             {selectedDiscounts.map((discount) => {
               const applied = totals.appliedDiscounts.find((line) => line.discount_id === discount.discount_id);
-              return <div key={discount.discount_id} className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm">
-                <span>{discount.name}{discount.threshold_units && !applied?.threshold_met ? ` (requires ${discount.threshold_units} units)` : ""}</span>
-                <span className="flex items-center gap-3"><span className="tabular-nums">-{peso(applied?.amount ?? 0)}</span><button type="button" onClick={() => setSelectedDiscountIds((current) => current.filter((id) => id !== discount.discount_id))} className="font-semibold text-blue-700 hover:underline">Remove</button></span>
+              const defaultAmount = totals.defaultAppliedDiscounts.find((line) => line.discount_id === discount.discount_id)?.amount ?? 0;
+              const overridden = Boolean(discountOverrideEnabled[discount.discount_id]);
+              const displayedAmount = overridden ? Number(discountOverrideAmounts[discount.discount_id] ?? defaultAmount) : defaultAmount;
+              return <div key={discount.discount_id} className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm">
+                <div className="flex items-center justify-between"><span>{discount.name}{discount.threshold_units && !applied?.threshold_met ? ` (requires ${discount.threshold_units} units)` : ""}</span>
+                  <span className="flex items-center gap-3"><span className="tabular-nums">-{peso(displayedAmount)}</span><button type="button" disabled={shiftOpen !== true || Boolean(dailyLock)} onClick={() => openDiscountModal(discount.discount_id)} className="font-semibold text-blue-700 hover:underline disabled:opacity-50">Edit</button><button type="button" onClick={() => { setSelectedDiscountIds((current) => current.filter((id) => id !== discount.discount_id)); setDiscountOverrideEnabled((current) => { const next = { ...current }; delete next[discount.discount_id]; return next; }); setDiscountOverrideAmounts((current) => { const next = { ...current }; delete next[discount.discount_id]; return next; }); setDiscountOverrideTokens((current) => { const next = { ...current }; delete next[discount.discount_id]; return next; }); }} className="font-semibold text-blue-700 hover:underline">Remove</button></span>
+                </div>
               </div>;
             })}
           </div> : null}
@@ -802,6 +936,37 @@ export default function PosPage() {
         </div>
       </div>
 
+
+      {discountModal ? (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/50 p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) closeDiscountModal(); }}>
+          <section role="dialog" aria-modal="true" aria-labelledby="pos-discount-title" className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl sm:p-6">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-widest text-blue-600">Discount Adjustment</p>
+                <h2 id="pos-discount-title" className="mt-1 text-xl font-bold text-slate-900">{discountModal.name}</h2>
+                <p className="mt-1 text-sm text-slate-600">Default discount: <strong>{peso(discountModalDefault)}</strong></p>
+              </div>
+              <button type="button" aria-label="Close discount adjustment" disabled={discountModalBusy} onClick={closeDiscountModal} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-2xl text-slate-500 hover:bg-slate-100 disabled:opacity-50">×</button>
+            </div>
+            <p className="mt-4 text-sm text-slate-600">Enter the discount amount to apply. The limit is based on eligible LPG products; cylinder deposit fees are excluded.</p>
+            <label className="mt-4 block text-sm font-semibold text-slate-700">
+              Override Discount Amount (₱)
+              <CurrencyInput aria-label="Override Discount Amount" min="0" max={discountModalMax} step="0.01" autoFocus value={discountModalAmount} onChange={setDiscountModalAmount} onKeyDown={(event) => { if (event.key === "Enter") void applyDiscountModal(); }} className="mt-1 h-12 w-full rounded-lg border border-slate-300 px-3 text-right text-lg tabular-nums" />
+            </label>
+            <p className="mt-2 text-xs text-slate-500">Maximum eligible amount: {peso(discountModalMax)}</p>
+            <button type="button" disabled={discountModalBusy} onClick={() => { setDiscountModalAmount(discountModalDefault.toFixed(2)); setDiscountModalPin(""); setDiscountModalError(""); }} className="mt-2 text-sm font-semibold text-blue-700 hover:underline disabled:opacity-50">Reset to calculated amount</button>
+            <label className="mt-4 block text-sm font-semibold text-slate-700">
+              6-digit Administrator PIN
+              <input type="password" inputMode="numeric" pattern="[0-9]*" maxLength={6} autoComplete="one-time-code" value={discountModalPin} onChange={(event) => { setDiscountModalPin(event.target.value.replace(/\D/g, "").slice(0, 6)); setDiscountModalError(""); }} onKeyDown={(event) => { if (event.key === "Enter" && discountModalPin.length === 6 && !discountModalBusy) void applyDiscountModal(); }} className="mt-1 h-12 w-full rounded-lg border border-slate-300 px-3 text-center text-xl tracking-[0.5em]" />
+            </label>
+            {discountModalError ? <p role="alert" className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{discountModalError}</p> : null}
+            <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row">
+              <button type="button" disabled={discountModalBusy} onClick={closeDiscountModal} className="min-h-11 flex-1 rounded-lg border border-slate-300 px-4 font-semibold text-slate-700 disabled:opacity-50">Cancel</button>
+              <button type="button" disabled={discountModalBusy || discountModalPin.length !== 6 || !discountModalAmount.trim() || !Number.isFinite(Number(discountModalAmount)) || Number(discountModalAmount) < 0 || Number(discountModalAmount) > discountModalMax || Math.round(Number(discountModalAmount) * 100) !== Number(discountModalAmount) * 100} onClick={() => void applyDiscountModal()} className="min-h-11 flex-1 rounded-lg bg-blue-600 px-4 font-bold text-white disabled:opacity-50">{discountModalBusy ? "Verifying…" : "Apply discount"}</button>
+            </div>
+          </section>
+        </div>
+      ) : null}
 
       {overrideRequest ? (
         <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/50 p-4" onMouseDown={(event) => { if (event.target === event.currentTarget && !overrideBusy) setOverrideRequest(null); }}>

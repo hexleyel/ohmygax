@@ -8,7 +8,8 @@ import { cylinderCategoryCodes } from "@/lib/categories";
 import { normalizePhMobile, PH_MOBILE_HINT } from "@/lib/validation";
 import { calculateCartTotals } from "@/lib/calc";
 import { isCylinderProduct } from "@/lib/productCategories";
-import { getActiveCashSession, isCashierLockedForToday } from "@/lib/cashierShift";
+import { stockTierQuantities } from "@/lib/stockTiers";
+import { getActiveCashSession, isUserLockedForToday } from "@/lib/cashierShift";
 
 type RouteParams = { params: Promise<{ id: string }> };
 type Item = { product_id: number; quantity: number; without_cylinder_qty?: number; withoutCylinderQty?: number; withoutCylinder?: boolean };
@@ -16,7 +17,7 @@ type Item = { product_id: number; quantity: number; without_cylinder_qty?: numbe
 export async function PATCH(req: NextRequest, { params }: RouteParams) {
   try {
     const session = requireAuth(req);
-    if (session.role === "cashier" && await isCashierLockedForToday(session.user_id)) {
+    if (await isUserLockedForToday(session.user_id)) {
       return NextResponse.json({ error: "Your shift has ended for today. Delivery operations are locked until tomorrow." }, { status: 403 });
     }
     if (!await getActiveCashSession(session.user_id)) {
@@ -87,6 +88,14 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: "One or more selected products could not be found." }, { status: 400 });
     }
 
+    for (const item of items) {
+      const product = products.find((candidate) => candidate.product_id === item.product_id)!;
+      const tiers = stockTierQuantities(product);
+      if (item.quantity > tiers.oldStock) {
+        return NextResponse.json({ error: `${product.name}: Current Stock is ${tiers.oldStock} and Reserve Stock is ${tiers.newStock}. Transfer stock from Reserve Stock into Current Stock via Warehouse Stock Transfer before ordering this quantity.` }, { status: 400 });
+      }
+    }
+
     const productMap = new Map(products.map((product) => [product.product_id, product]));
     const lineData = items.map((item) => {
       const product = productMap.get(item.product_id)!;
@@ -97,6 +106,7 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
         ...item,
         without_cylinder_qty: withoutQty,
         cylinder_fee: cylinderFee,
+        unit_price: Number(product.selling_price),
         lineTotal: item.quantity * Number(product.selling_price) + cylinderFee,
       };
     });
@@ -142,7 +152,7 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
       await tx.deliveryFee.deleteMany({ where: { delivery_id: deliveryId } });
       await tx.deliveryDiscount.deleteMany({ where: { delivery_id: deliveryId } });
       await tx.deliveryItem.createMany({
-        data: lineData.map((item) => ({ delivery_id: deliveryId, product_id: item.product_id, quantity: item.quantity, without_cylinder_qty: item.without_cylinder_qty, cylinder_fee: item.cylinder_fee })),
+        data: lineData.map((item) => ({ delivery_id: deliveryId, product_id: item.product_id, quantity: item.quantity, unit_price: item.unit_price, without_cylinder_qty: item.without_cylinder_qty, cylinder_fee: item.cylinder_fee })),
       });
       if (feeSnapshots.length) await tx.deliveryFee.createMany({ data: feeSnapshots.map((fee) => ({ delivery_id: deliveryId, ...fee })) });
       if (orderedDiscounts.length) {

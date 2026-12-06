@@ -22,6 +22,7 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
     if (!code || !name) {
       return NextResponse.json({ error: "Both a short code and a name are required." }, { status: 400 });
     }
+    if (!/^[\p{L} -]+$/u.test(name)) return NextResponse.json({ error: "Unit name may contain only letters, spaces, and hyphens." }, { status: 400 });
     if (body.code !== undefined && !/^[A-Z0-9]{3,4}$/.test(code.toUpperCase())) {
       return NextResponse.json({ error: "Short code must contain 3 or 4 uppercase letters or numbers." }, { status: 400 });
     }

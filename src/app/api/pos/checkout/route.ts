@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import db from "@/lib/db";
-import { AuthError, requireAuth, verifyPosOverrideToken, type PosOverrideAuthorization } from "@/lib/auth";
+import { AuthError, requireAuth, verifyPosDiscountOverrideToken, verifyPosOverrideToken, type PosOverrideAuthorization } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
 import { calculateCartTotals, type CartLine } from "@/lib/calc";
 import { InsufficientStockError } from "@/lib/errors";
@@ -11,8 +11,8 @@ import { loadSettings } from "@/lib/settings";
 import { serialize } from "@/lib/serialize";
 import { cylinderCategoryCodes } from "@/lib/categories";
 import { isCylinderProduct } from "@/lib/productCategories";
-import { getActiveCashSession, isCashierLockedForToday } from "@/lib/cashierShift";
-import { consumeActiveBatchesFIFO, FifoStockError } from "@/lib/stockBatches";
+import { getActiveCashSession, isUserLockedForToday } from "@/lib/cashierShift";
+import { consumeActiveBatchesFIFO, FifoStockError, reconcileActiveBatchesToStock } from "@/lib/stockBatches";
 
 type CartItem = {
   product_id: number;
@@ -29,8 +29,8 @@ class PosOverrideRejectedError extends Error {}
 export async function POST(req: NextRequest) {
   try {
     const session = requireAuth(req);
-    if (session.role === "cashier" && await isCashierLockedForToday(session.user_id)) {
-      return NextResponse.json({ error: "Your shift has ended for today. Checkout is locked until tomorrow." }, { status: 403 });
+    if (await isUserLockedForToday(session.user_id)) {
+      return NextResponse.json({ error: "You have already generated your X-Report for today. Checkout is locked until tomorrow." }, { status: 403 });
     }
     const openSession = await getActiveCashSession(session.user_id);
     if (!openSession) {
@@ -52,6 +52,34 @@ export async function POST(req: NextRequest) {
     const selectedDiscountIds = submittedDiscountIds.map(Number);
     if (selectedDiscountIds.some((id) => !Number.isInteger(id) || id <= 0) || new Set(selectedDiscountIds).size !== selectedDiscountIds.length) {
       return NextResponse.json({ error: "Select each valid discount only once." }, { status: 400 });
+    }
+    const submittedDiscountOverrides = Array.isArray(body.discount_overrides) ? body.discount_overrides : [];
+    const discountOverrideById = new Map<number, number>();
+    const discountOverrideTokens = new Map<number, { token: string; nonce: string }>();
+    const submittedDiscountAmounts = new Map<number, { amount: number; enabled: boolean }>();
+    for (const entry of submittedDiscountOverrides) {
+      if (!entry || typeof entry !== "object" || !selectedDiscountIds.includes(Number(entry.discount_id))) {
+        return NextResponse.json({ error: "Discount override does not match a selected discount." }, { status: 400 });
+      }
+      const discountId = Number(entry.discount_id);
+      if (submittedDiscountAmounts.has(discountId) || typeof entry.enabled !== "boolean") {
+        return NextResponse.json({ error: "Submit each discount authorization once." }, { status: 400 });
+      }
+      const amount = Number(entry.amount);
+      if (!Number.isFinite(amount) || amount < 0 || amount > 9_999_999_999.99 || Math.abs(amount * 100 - Math.round(amount * 100)) > 1e-7) {
+        return NextResponse.json({ error: "Discount amounts must be non-negative amounts with up to two decimal places." }, { status: 400 });
+      }
+      const token = typeof entry.authorization === "string" ? entry.authorization : "";
+      const authorization = token ? verifyPosDiscountOverrideToken(token) : null;
+      if (!authorization || authorization.user_id !== session.user_id || authorization.discount_id !== discountId || Math.round(authorization.amount * 100) !== Math.round(amount * 100)) {
+        return NextResponse.json({ error: "A valid 6-digit Administrator PIN authorization is required to apply each discount." }, { status: 403 });
+      }
+      submittedDiscountAmounts.set(discountId, { amount, enabled: entry.enabled });
+      discountOverrideTokens.set(discountId, { token, nonce: authorization.nonce });
+      if (entry.enabled) discountOverrideById.set(discountId, amount);
+    }
+    if (submittedDiscountAmounts.size !== selectedDiscountIds.length) {
+      return NextResponse.json({ error: "A valid 6-digit Administrator PIN authorization is required to apply each discount." }, { status: 403 });
     }
     const cashReceived = body.cash_received !== undefined ? Number(body.cash_received) : null;
 
@@ -198,7 +226,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Discounts apply to LPG items only." }, { status: 400 });
     }
 
-    const totals = calculateCartTotals(lines, {
+    const totalSettings = {
       vatRate: settings.vatRate,
       cylinderFee: settings.cylinderFee,
       catalogDiscounts: orderedDiscounts.map((discount) => ({
@@ -209,7 +237,25 @@ export async function POST(req: NextRequest) {
         value: Number(discount.value),
         threshold_units: discount.threshold_units,
       })),
-    });
+    };
+    const defaultTotals = calculateCartTotals(lines, totalSettings);
+    const lpgDiscountableBase = lines.reduce((sum, line) => sum + (line.cylinderEligible ? line.quantity * line.unitPrice : 0), 0);
+    const lpgUnitCount = lines.reduce((sum, line) => sum + (line.cylinderEligible ? line.quantity : 0), 0);
+    let remainingEligibleBase = lpgDiscountableBase;
+    for (const discount of orderedDiscounts) {
+      const defaultDiscount = defaultTotals.appliedDiscounts.find((line) => line.discount_id === discount.discount_id);
+      const amount = discountOverrideById.get(discount.discount_id) ?? defaultDiscount?.amount ?? 0;
+      const submitted = submittedDiscountAmounts.get(discount.discount_id);
+      if (!submitted || (!submitted.enabled && Math.round(submitted.amount * 100) !== Math.round(Number(defaultDiscount?.amount ?? 0) * 100))) {
+        return NextResponse.json({ error: "The applied discount amount does not match its authorized amount." }, { status: 400 });
+      }
+      const thresholdMet = !discount.threshold_units || lpgUnitCount >= discount.threshold_units;
+      if (amount > remainingEligibleBase || (!thresholdMet && amount > 0)) {
+        return NextResponse.json({ error: "An override discount amount cannot exceed its eligible LPG discountable amount." }, { status: 400 });
+      }
+      remainingEligibleBase = Math.max(0, remainingEligibleBase - amount);
+    }
+    const totals = calculateCartTotals(lines, { ...totalSettings, discountAmountOverrides: Object.fromEntries(discountOverrideById) });
 
     const changeAmount =
       paymentMethod === "cash" && cashReceived !== null
@@ -281,6 +327,19 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      for (const { nonce } of discountOverrideTokens.values()) {
+        try {
+          await tx.settings.create({
+            data: {
+              key: `pos_override_used_${nonce}`,
+              value: JSON.stringify({ expiresAt: Date.now() + 10 * 60_000 }),
+            },
+          });
+        } catch {
+          throw new PosOverrideRejectedError("This Administrator discount authorization has already been used. Authorize it again.");
+        }
+      }
+
       const transaction = await tx.transaction.create({
         data: {
           user_id: session.user_id,
@@ -323,15 +382,13 @@ export async function POST(req: NextRequest) {
 
       for (const item of items) {
         const product = productMap.get(Number(item.product_id))!;
-        const price = effectiveUnitPrices.get(product.product_id) ?? Number(product.selling_price);
-        const lineSubtotal = Number((price * item.quantity).toFixed(2));
-
         const isCylinder = isCylinderProduct(product, cylinderCodes);
         const exchangedQty = isCylinder
           ? Math.min(Math.max(Number(item.returned_cylinder_qty) || 0, 0), item.quantity)
           : 0;
+        const price = effectiveUnitPrices.get(product.product_id) ?? Number(product.selling_price);
+        const lineSubtotal = Number((price * item.quantity).toFixed(2));
         const withoutQty = isCylinder ? item.quantity - exchangedQty : 0;
-
         await tx.transactionDetail.create({
           data: {
             transaction_id: transaction.transaction_id,
@@ -347,9 +404,7 @@ export async function POST(req: NextRequest) {
         // Sell only from Old Stocks. Match both tier fields and total stock in
         // the update predicate so a concurrent sale or warehouse transfer
         // cannot consume the same available units twice.
-        const currentStock = await tx.product.findUniqueOrThrow({
-          where: { product_id: product.product_id },
-        });
+        const currentStock = await tx.product.findUniqueOrThrow({ where: { product_id: product.product_id } });
         const priceAuthorization = overrideAuthorizations.get(product.product_id)?.unitPrice;
         if (priceAuthorization && Math.round(price * 100) !== Math.round(Number(currentStock.selling_price) * 100)) {
           await tx.priceHistory.create({
@@ -372,6 +427,15 @@ export async function POST(req: NextRequest) {
         const tiers = stockTierQuantities(currentStock);
         if (tiers.oldStock < item.quantity) {
           throw new FifoStockError(`Insufficient In Stock for ${product.name}. Transfer Reserve Stock before checkout.`);
+        }
+        const batchReconciliation = await reconcileActiveBatchesToStock(tx, currentStock, tiers.oldStock);
+        if (batchReconciliation) {
+          await writeAuditLog(tx, {
+            user: session,
+            action: "FIFO_STOCK_RECONCILED",
+            module: "Point of Sale",
+            details: `${product.name} (${product.sku}): Current Stock ${batchReconciliation.activeStockQty}, FIFO layers ${batchReconciliation.previousBatchQty}; ${batchReconciliation.method} adjustment ${batchReconciliation.adjustment} before sale.`,
+          });
         }
         await consumeActiveBatchesFIFO(tx, product.product_id, item.quantity);
         const nextTiers = {
@@ -459,6 +523,21 @@ export async function POST(req: NextRequest) {
           action: "POS_ADMIN_OVERRIDE_APPLIED",
           module: "Point of Sale",
           details: `Transaction #${transaction.transaction_id}; ${overrideDetails.join("; ")}`,
+        });
+      }
+
+      const discountOverrideDetails = orderedDiscounts.flatMap((discount) => {
+        if (!discountOverrideById.has(discount.discount_id)) return [];
+        const applied = totals.appliedDiscounts.find((line) => line.discount_id === discount.discount_id);
+        const standard = defaultTotals.appliedDiscounts.find((line) => line.discount_id === discount.discount_id);
+        return [`${discount.code}: default ${Number(standard?.amount ?? 0).toFixed(2)}, applied ${Number(applied?.amount ?? 0).toFixed(2)}`];
+      });
+      if (discountOverrideDetails.length) {
+        await writeAuditLog(tx, {
+          user: session,
+          action: "POS_DISCOUNT_OVERRIDE_APPLIED",
+          module: "Point of Sale",
+          details: `Transaction #${transaction.transaction_id}; ${discountOverrideDetails.join("; ")}`,
         });
       }
 

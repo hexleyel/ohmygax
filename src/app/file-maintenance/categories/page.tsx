@@ -95,6 +95,7 @@ function CategoriesPageView() {
       setError(!name.trim() ? "Category name is required." : "Prefix code is required.");
       return;
     }
+    if (!/^[\p{L} -]+$/u.test(name.trim())) { setError("Category name may contain only letters, spaces, and hyphens."); return; }
     if (!/^[a-z0-9]{3,4}$/i.test(prefixCode.trim())) {
       setError("Prefix code must contain 3 or 4 letters or numbers.");
       return;
@@ -209,7 +210,7 @@ function CategoriesPageView() {
           <div className="grid gap-4 md:grid-cols-2">
             <label className="flex flex-col gap-1">
               <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Category Name</span>
-              <input autoFocus required className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-slate-900" value={name ?? ""} onChange={(event) => { const value = event.target.value; setName(value); if (!prefixManuallyEdited) setPrefixCode(suggestCategoryPrefix(value)); }} />
+              <input autoFocus required pattern="[\\p{L} -]+" title="Use letters, spaces, and hyphens only." className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-slate-900" value={name ?? ""} onChange={(event) => { const value = event.target.value.replace(/[^\p{L} -]/gu, ""); setName(value); if (!prefixManuallyEdited) setPrefixCode(suggestCategoryPrefix(value)); }} />
             </label>
             <label className="flex flex-col gap-1">
               <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Prefix Code</span>
@@ -250,7 +251,7 @@ function CategoriesPageView() {
             ) : filteredCategories.map((category) => (
               <tr key={category.category_id} className="border-t border-[#e2e8f0]">
                 <td className="px-4 py-3 font-medium">{category.name}</td>
-                <td className="px-4 py-3"><span className="rounded-md bg-blue-50 px-2 py-1 text-xs font-bold tracking-wide text-blue-700">{category.prefixCode ?? "—"}</span></td>
+                <td className="px-4 py-3 font-semibold text-slate-900">{category.prefixCode ?? "—"}</td>
                 <td className="px-4 py-3 tabular-nums">{category.product_count}</td>
                 <td className="px-4 py-3">
                   <div className="flex gap-2">
@@ -311,7 +312,7 @@ function CategoriesPageView() {
                   {archiveLoading ? <tr><td colSpan={4} className="px-4 py-6 text-center text-slate-500">Loading archive…</td></tr> : archivedCategories.length === 0 ? <tr><td colSpan={4} className="px-4 py-6 text-center text-slate-500">No archived categories.</td></tr> : archivedCategories.map((category) => (
                     <tr key={category.category_id} className="border-t border-slate-100">
                       <td className="px-4 py-3 font-medium text-slate-900">{category.name}</td>
-                      <td className="px-4 py-3"><span className="rounded-md bg-blue-50 px-2 py-1 text-xs font-bold text-blue-700">{category.prefixCode ?? "—"}</span></td>
+                      <td className="px-4 py-3 font-semibold text-slate-900">{category.prefixCode ?? "—"}</td>
                       <td className="px-4 py-3 tabular-nums">{category.product_count}</td>
                       <td className="px-4 py-3"><button type="button" disabled={restoreBusyId === category.category_id} onClick={() => { setArchiveError(""); setRestoreTarget(category); }} className="rounded-md border border-emerald-200 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50">Restore</button></td>
                     </tr>

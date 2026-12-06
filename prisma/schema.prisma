@@ -160,6 +160,7 @@ model Product {
   inventoryLogs      InventoryLog[]
   deliveryItems      DeliveryItem[]
   priceHistory       PriceHistory[]
+  stockLots          StockLot[]
   stockBatches       ProductStockBatch[]
 
   @@index([location, status])
@@ -235,6 +236,7 @@ model PurchaseOrderItem {
   warehouseLocation     WarehouseLocation? @relation(fields: [warehouse_location_id], references: [location_id], onDelete: SetNull)
   purchaseOrder         PurchaseOrder      @relation(fields: [po_id], references: [po_id])
   product               Product            @relation(fields: [product_id], references: [product_id])
+  stockLots             StockLot[]
   stockBatches          ProductStockBatch[]
 
   @@map("purchase_order_items")
@@ -258,6 +260,27 @@ model ProductStockBatch {
   @@index([product_id, reserve_qty, received_at, batch_id])
   @@index([purchase_order_item_id, received_at])
   @@map("product_stock_batches")
+}
+
+/// Retained legacy stock layers. Current FIFO operations use ProductStockBatch,
+/// but this table still contains historical inventory rows and must not be dropped.
+model StockLot {
+  id                    Int                @id @default(autoincrement())
+  product_id            Int
+  tier                  String             @db.VarChar(10)
+  unit_cost             Decimal            @default(0) @db.Decimal(12, 2)
+  initial_qty           Int                @default(0)
+  remaining_qty         Int                @default(0)
+  received_at           DateTime           @default(now())
+  source                String             @default("opening") @db.VarChar(30)
+  reference             String?            @db.VarChar(120)
+  purchase_order_item_id Int?
+  product               Product            @relation(fields: [product_id], references: [product_id], onDelete: Cascade)
+  purchaseOrderItem     PurchaseOrderItem? @relation(fields: [purchase_order_item_id], references: [id])
+
+  @@index([product_id, tier, received_at, id])
+  @@index([purchase_order_item_id])
+  @@map("stock_lots")
 }
 
 model Customer {
@@ -309,6 +332,7 @@ model DeliveryItem {
   delivery_id           Int
   product_id            Int
   quantity              Int      @default(0)
+  unit_price            Decimal? @db.Decimal(12, 2)
   without_cylinder_qty  Int      @default(0)
   returned_cylinder_qty Int      @default(0)
   cylinder_fee          Decimal  @default(0) @db.Decimal(12, 2)

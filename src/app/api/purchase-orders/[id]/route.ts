@@ -5,6 +5,7 @@ import { writeAuditLog } from "@/lib/audit";
 import { serialize } from "@/lib/serialize";
 import { purchaseOrderLineKey } from "@/lib/purchaseOrderLineKey";
 import { rejectMutationAfterXReport } from "@/lib/shiftMutationGuard";
+import { isNonNegativeCurrencyAmount } from "@/lib/formValidation";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -33,22 +34,14 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
       }
       if (itemId !== null) itemIds.add(itemId);
       productIds.add(productId);
-      const submittedCost = raw?.unit_cost == null || raw.unit_cost === "" ? Number.NaN : Number(raw.unit_cost);
-      if (Number.isFinite(submittedCost) && submittedCost < 0) return NextResponse.json({ error: "Unit cost cannot be negative." }, { status: 400 });
+      if (!isNonNegativeCurrencyAmount(raw?.unit_cost)) return NextResponse.json({ error: "Enter a valid non-negative unit cost with no more than two decimal places." }, { status: 400 });
+      const submittedCost = Number(raw.unit_cost);
       items.push({ item_id: itemId, product_id: productId, quantity, unit_cost: submittedCost, expected_total: 0 });
     }
     const products = await db.product.findMany({ where: { product_id: { in: [...productIds] }, status: "active" }, select: { product_id: true, name: true, category: true, uom: true, base_price: true } });
     if (products.length !== productIds.size) return NextResponse.json({ error: "One or more selected products are no longer active." }, { status: 400 });
     const productById = new Map(products.map((product) => [product.product_id, product]));
     for (const item of items) {
-      const product = productById.get(item.product_id)!;
-      const existingLine = item.item_id === null ? null : order.items.find((line) => line.id === item.item_id);
-      const catalogPrice = Number(product.base_price);
-      item.unit_cost = Number.isFinite(item.unit_cost)
-        ? item.unit_cost
-        : existingLine?.product_id === item.product_id
-          ? Number(existingLine.unit_cost)
-          : catalogPrice;
       item.expected_total = item.quantity * item.unit_cost;
       if (!Number.isFinite(item.unit_cost) || item.unit_cost < 0) {
         return NextResponse.json({ error: "The selected product does not have a valid unit price." }, { status: 400 });

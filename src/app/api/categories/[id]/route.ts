@@ -29,6 +29,7 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: "Category name is required." }, { status: 400 });
     }
     const nextName = body.name !== undefined ? body.name.trim() : existing.name;
+    if (!/^[\p{L} -]+$/u.test(nextName)) return NextResponse.json({ error: "Category name may contain only letters, spaces, and hyphens." }, { status: 400 });
     const nextPrefixCode = body.prefixCode !== undefined
       ? normalizeCategoryPrefix(body.prefixCode)
       : existing.prefixCode;

@@ -3,6 +3,7 @@ import db from "@/lib/db";
 import { AuthError, requireAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
 import { serialize } from "@/lib/serialize";
+import { normalizeBinLocation } from "@/lib/binLocations";
 type Params = { params: Promise<{ id: string }> };
 
 export async function GET(req: NextRequest, { params }: Params) {
@@ -20,14 +21,19 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     const body = await req.json();
     const existing = await db.warehouseLocation.findUnique({ where: { location_id } });
     if (!existing) return NextResponse.json({ error: "Rack location not found." }, { status: 404 });
-    const name = body.name === undefined ? existing.name : String(body.name).trim();
+    const code = body.code === undefined ? existing.code : normalizeBinLocation(body.code);
+    const name = code ?? "";
     const zone = body.zone === undefined ? existing.zone : String(body.zone).trim() || null;
     const capacity = body.capacity === undefined ? existing.capacity : body.capacity === "" || body.capacity == null ? null : Number(body.capacity);
     const location_type = body.location_type === undefined ? existing.location_type : String(body.location_type).trim().toUpperCase();
-    if (!name) return NextResponse.json({ error: "Rack name is required." }, { status: 400 });
+    if (!code || code.length > 80) return NextResponse.json({ error: "Enter a rack code." }, { status: 400 });
+    if (code !== existing.code) {
+      const duplicate = await db.warehouseLocation.findUnique({ where: { code } });
+      if (duplicate) return NextResponse.json({ error: "That rack code already exists." }, { status: 409 });
+    }
     if ((capacity !== null && !Number.isInteger(capacity)) || (capacity !== null && capacity < 1)) return NextResponse.json({ error: "Capacity must be a positive whole number." }, { status: 400 });
     if (location_type !== "RACK" && location_type !== "SHELF") return NextResponse.json({ error: "Location type must be RACK or SHELF." }, { status: 400 });
-    const rack = await db.warehouseLocation.update({ where: { location_id }, data: { name, zone, capacity, location_type } });
+    const rack = await db.warehouseLocation.update({ where: { location_id }, data: { code, name, zone, capacity, location_type } });
     await writeAuditLog(db, { user: session, action: "RACK_UPDATE", module: "File Maintenance", details: `Updated storage location ${rack.code}.` });
     return NextResponse.json(serialize(rack));
   } catch (error) {

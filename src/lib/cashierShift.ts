@@ -27,7 +27,7 @@ export function manilaDayBounds(now = new Date()) {
   return { start, end, date };
 }
 
-export async function getCashierDailyXReport(userId: number, now = new Date()) {
+export async function getUserDailyXReport(userId: number, now = new Date()) {
   const { start, end, date } = manilaDayBounds(now);
   // Use SQL for the recently added columns. This remains compatible with an
   // already-running dev server whose cached Prisma model metadata is stale.
@@ -105,6 +105,10 @@ export async function getSameDayCashierLoginContext(userId: number, now = new Da
     : { requiresAdminPin: false as const, reason: null, date, sessionId: null };
 }
 
-export async function isCashierLockedForToday(userId: number, now = new Date()) {
-  return Boolean(await getCashierDailyXReport(userId, now));
+export async function isUserLockedForToday(userId: number, now = new Date()) {
+  return Boolean(await getUserDailyXReport(userId, now));
 }
+
+/** Backward-compatible aliases for older callers. */
+export const getCashierDailyXReport = getUserDailyXReport;
+export const isCashierLockedForToday = isUserLockedForToday;

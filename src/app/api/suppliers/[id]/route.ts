@@ -3,6 +3,7 @@ import db from "@/lib/db";
 import { AuthError, requireAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
 import { serialize } from "@/lib/serialize";
+import { isLettersAndSpaces } from "@/lib/formValidation";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -12,6 +13,9 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
     const session = requireAuth(req, "admin");
     const body = await req.json();
     const supplier_id = Number(id);
+    if (!isLettersAndSpaces(body.contact_person)) {
+      return NextResponse.json({ error: "Contact person must contain letters only." }, { status: 400 });
+    }
 
     const updated = await db.supplier.update({
       where: { supplier_id },
@@ -57,6 +61,9 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
   try {
     const session = requireAuth(req, "admin");
     const body = await req.json();
+    if (body.contact_person !== undefined && !isLettersAndSpaces(body.contact_person)) {
+      return NextResponse.json({ error: "Contact person must contain letters only." }, { status: 400 });
+    }
     const status = body.status === "inactive" ? "inactive" : body.status === "active" ? "active" : null;
     if (!status) {
       return NextResponse.json({ error: "Status must be active or inactive" }, { status: 400 });

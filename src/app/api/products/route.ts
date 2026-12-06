@@ -13,10 +13,17 @@ export async function GET(req: NextRequest) {
   try {
     requireAuth(req);
     const { searchParams } = new URL(req.url);
-    const showArchived = searchParams.get("status") === "archived";
+    const requestedStatus = searchParams.get("status");
+    if (requestedStatus !== null && requestedStatus !== "active" && requestedStatus !== "archived") {
+      return NextResponse.json({ error: "Invalid product status filter. Use 'active' or 'archived'." }, { status: 400 });
+    }
+    const showArchived = requestedStatus === "archived";
     // Return the complete matching catalogue; the Products page paginates
     // locally so new or restored rows never push older products out of view.
     const search = (searchParams.get("search") ?? "").trim();
+    if (search.length > 200) {
+      return NextResponse.json({ error: "Product search must be 200 characters or fewer." }, { status: 400 });
+    }
     const matchingCategories = search
       ? await db.category.findMany({
           where: {
@@ -61,14 +68,17 @@ export async function GET(req: NextRequest) {
     }), db.productStockBatch.findMany({
       where: { product_id: { in: products.map((product) => product.product_id) }, reserve_qty: { gt: 0 } },
       orderBy: [{ received_at: "asc" }, { batch_id: "asc" }],
-      select: { product_id: true, batch_id: true, reserve_qty: true, base_price: true, selling_price: true, received_at: true },
+      select: { product_id: true, batch_id: true, purchase_order_item_id: true, reserve_qty: true, base_price: true, selling_price: true, received_at: true },
     }), cylinderCategoryCodes()]);
     const lastCost = new Map<number, unknown>();
     const oldestReserveBatch = new Map<number, (typeof reserveBatches)[number]>();
+    const reserveBatchTotals = new Map<number, number>();
     for (const item of poItems) {
       if (!lastCost.has(item.product_id)) lastCost.set(item.product_id, item.unit_cost);
     }
+    reserveBatches.sort((a, b) => Number(b.purchase_order_item_id === null) - Number(a.purchase_order_item_id === null) || a.received_at.getTime() - b.received_at.getTime() || a.batch_id - b.batch_id);
     for (const batch of reserveBatches) {
+      reserveBatchTotals.set(batch.product_id, (reserveBatchTotals.get(batch.product_id) ?? 0) + batch.reserve_qty);
       if (!oldestReserveBatch.has(batch.product_id)) oldestReserveBatch.set(batch.product_id, batch);
     }
 
@@ -76,12 +86,22 @@ export async function GET(req: NextRequest) {
       serialize(
         products.map((p) => {
           const tiers = stockTierQuantities(p);
+          const missingReserve = Math.max(0, tiers.newStock - (reserveBatchTotals.get(p.product_id) ?? 0));
+          const nextReserveBatch = missingReserve > 0 ? {
+            product_id: p.product_id,
+            batch_id: 0,
+            purchase_order_item_id: null,
+            reserve_qty: missingReserve,
+            base_price: p.base_price,
+            selling_price: p.selling_price,
+            received_at: p.created_at,
+          } : oldestReserveBatch.get(p.product_id) ?? null;
           return {
             ...p,
             new_stock_qty: tiers.newStock,
             old_stock_qty: tiers.oldStock,
             last_unit_cost: lastCost.get(p.product_id) ?? null,
-            next_reserve_batch: oldestReserveBatch.get(p.product_id) ?? null,
+            next_reserve_batch: nextReserveBatch,
           };
         }),
       ),
@@ -90,7 +110,14 @@ export async function GET(req: NextRequest) {
     if (error instanceof AuthError) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }
-    throw error;
+    console.error("Product list error:", error);
+    return NextResponse.json(
+      {
+        error: "Unable to load products.",
+        ...(process.env.NODE_ENV !== "production" && error instanceof Error ? { detail: error.message } : {}),
+      },
+      { status: 500 },
+    );
   }
 }
 

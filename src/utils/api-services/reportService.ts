@@ -34,6 +34,13 @@ export async function generateZReport() {
   return data;
 }
 
+export async function getZReport() {
+  const res = await fetch("/api/reports/z-report", { cache: "no-store" });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data?.error || `Failed to load Z report (${res.status})`);
+  return data;
+}
+
 export async function getDashboardSummary() {
   const res = await fetch("/api/reports/dashboard-summary");
   if (!res.ok) {

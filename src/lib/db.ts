@@ -1,7 +1,14 @@
 import { PrismaClient } from "@/generated/prisma/client";
 import { PrismaMariaDb } from "@prisma/adapter-mariadb";
 
-const globalForPrisma = globalThis as unknown as { prisma?: PrismaClient };
+const globalForPrisma = globalThis as unknown as {
+  prisma?: PrismaClient;
+  prismaClientConstructor?: typeof PrismaClient;
+  prismaClientSchemaRevision?: string;
+};
+
+// Bump this when a regenerated schema changes fields used by live routes.
+const prismaClientSchemaRevision = "delivery-item-unit-price-v1";
 
 function createClient() {
   const databaseUrl = process.env.DATABASE_URL;
@@ -15,10 +22,23 @@ function createClient() {
   return new PrismaClient({ adapter });
 }
 
-const prisma = globalForPrisma.prisma ?? createClient();
+const cachedClientIsCurrent = Boolean(
+  globalForPrisma.prisma &&
+  globalForPrisma.prismaClientConstructor === PrismaClient &&
+  globalForPrisma.prismaClientSchemaRevision === prismaClientSchemaRevision,
+);
+if (globalForPrisma.prisma && !cachedClientIsCurrent) {
+  void globalForPrisma.prisma.$disconnect().catch((error) => {
+    console.warn("Could not disconnect stale Prisma client after client regeneration:", error);
+  });
+}
+
+const prisma = cachedClientIsCurrent ? globalForPrisma.prisma! : createClient();
 
 if (process.env.NODE_ENV !== "production") {
   globalForPrisma.prisma = prisma;
+  globalForPrisma.prismaClientConstructor = PrismaClient;
+  globalForPrisma.prismaClientSchemaRevision = prismaClientSchemaRevision;
 }
 
 export default prisma;

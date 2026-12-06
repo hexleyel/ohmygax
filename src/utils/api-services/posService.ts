@@ -16,6 +16,7 @@ export async function checkout(payload: {
   gcash_mobile?: string;
   gcash_reference?: string;
   discount_ids?: number[];
+  discount_overrides?: { discount_id: number; enabled: boolean; amount?: number; authorization?: string }[];
 }) {
   const res = await fetch("/api/pos/checkout", {
     method: "POST",

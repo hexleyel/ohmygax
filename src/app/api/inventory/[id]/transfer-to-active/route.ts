@@ -5,7 +5,7 @@ import { writeAuditLog } from "@/lib/audit";
 import { serialize } from "@/lib/serialize";
 import { stockTierQuantities } from "@/lib/stockTiers";
 import { calculateMarginPct } from "@/lib/calc";
-import { syncPendingBatchPrice } from "@/lib/stockBatches";
+import { reconcileActiveBatchesToStock, reconcileMissingReserveBatchesToStock, syncPendingBatchPrice } from "@/lib/stockBatches";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -28,14 +28,35 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       const current = await tx.product.findUnique({ where: { product_id: productId } });
       if (!current) throw new Error("Product not found.");
       const tiers = stockTierQuantities(current);
+      const reconciliation = await reconcileActiveBatchesToStock(tx, current, tiers.oldStock);
+      if (reconciliation) {
+        await writeAuditLog(tx, {
+          user: session,
+          action: "FIFO_STOCK_RECONCILED",
+          module: "Warehouse",
+          details: `${current.name} (${current.sku}): Current Stock ${reconciliation.activeStockQty}, FIFO layers ${reconciliation.previousBatchQty}; ${reconciliation.method} adjustment ${reconciliation.adjustment} before transfer.`,
+        });
+      }
+      const reserveReconciliation = await reconcileMissingReserveBatchesToStock(tx, current);
+      if (reserveReconciliation.missing > 0) {
+        await writeAuditLog(tx, {
+          user: session,
+          action: "FIFO_STOCK_RECONCILED",
+          module: "Warehouse",
+          details: `${current.name} (${current.sku}): created an opening Reserve FIFO layer for ${reserveReconciliation.missing} unbatched units at current product prices before transfer.`,
+        });
+      }
       if (quantity > tiers.newStock) {
         throw new Error(`Only ${tiers.newStock} units are available in Reserve Qty.`);
       }
 
-      const batch = await tx.productStockBatch.findFirst({
+      const reserveBatches = await tx.productStockBatch.findMany({
         where: { product_id: productId, reserve_qty: { gt: 0 } },
         orderBy: [{ received_at: "asc" }, { batch_id: "asc" }],
+        select: { batch_id: true, purchase_order_item_id: true, received_at: true, reserve_qty: true, base_price: true, selling_price: true },
       });
+      reserveBatches.sort((a, b) => Number(b.purchase_order_item_id === null) - Number(a.purchase_order_item_id === null) || a.received_at.getTime() - b.received_at.getTime() || a.batch_id - b.batch_id);
+      const batch = reserveBatches[0] ?? null;
       if (!batch) {
         throw new PriceMixError("Reserve Stock has no price layer recorded. Reconcile its receipt history before transferring it.");
       }
@@ -44,20 +65,15 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       if (quantity > batch.reserve_qty) {
         throw new PriceMixError(`This Reserve Stock price layer has ${batch.reserve_qty} units. Transfer that quantity first, then transfer the next price layer separately.`);
       }
-      const priceDiffers =
-        Number(current.base_price) !== nextBasePrice ||
-        Number(current.selling_price) !== nextSellingPrice;
+      const priceDiffers = Number(current.base_price) !== nextBasePrice || Number(current.selling_price) !== nextSellingPrice;
       if (tiers.oldStock > 0 && priceDiffers) {
-        throw new PriceMixError("Current Stock already contains units at a different price. Sell that stock before transferring this batch.");
+        throw new PriceMixError("Current Stock has a different price. Sell it before transferring this batch.");
       }
       if (nextBasePrice <= 0 || nextSellingPrice <= 0) {
         throw new PendingMarginError("Set a valid price for this Reserve Stock batch before releasing it for sale.");
       }
       const activateBatchPrice = tiers.oldStock === 0 && priceDiffers;
-      const nextMargin = activateBatchPrice
-        ? calculateMarginPct(nextBasePrice, nextSellingPrice)
-        : Number(current.margin_pct);
-
+      const nextMargin = activateBatchPrice ? calculateMarginPct(nextBasePrice, nextSellingPrice) : Number(current.margin_pct);
       const batchUpdate = await tx.productStockBatch.updateMany({
         where: { batch_id: batch.batch_id, reserve_qty: { gte: quantity } },
         data: { reserve_qty: { decrement: quantity }, transferred_qty: { increment: quantity } },
@@ -73,11 +89,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         data: {
           new_stock_qty: tiers.newStock - quantity,
           old_stock_qty: tiers.oldStock + quantity,
-          ...(activateBatchPrice ? {
-            base_price: nextBasePrice,
-            selling_price: nextSellingPrice,
-            margin_pct: nextMargin ?? 0,
-          } : {}),
+          ...(activateBatchPrice ? { base_price: nextBasePrice, selling_price: nextSellingPrice, margin_pct: nextMargin ?? 0 } : {}),
         },
       });
       if (update.count === 0) throw new Error("Stock changed while confirming. Refresh and try again.");

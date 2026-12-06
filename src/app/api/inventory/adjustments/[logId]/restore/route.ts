@@ -1,15 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import db from "@/lib/db";
 import { AuthError, requireAuth } from "@/lib/auth";
+import { writeAuditLog } from "@/lib/audit";
 import { serialize } from "@/lib/serialize";
 import { stockTierQuantities } from "@/lib/stockTiers";
-import { createActiveStockBatch, createReserveStockBatch } from "@/lib/stockBatches";
+import { createActiveStockBatch, createReserveStockBatch, reconcileActiveBatchesToStock } from "@/lib/stockBatches";
 
 type RouteParams = { params: Promise<{ logId: string }> };
 
 export async function POST(req: NextRequest, { params }: RouteParams) {
   try {
-    requireAuth(req, "admin");
+    const session = requireAuth(req, "admin");
     const { logId: rawLogId } = await params;
     const logId = Number(rawLogId);
     if (!Number.isInteger(logId) || logId <= 0) {
@@ -37,6 +38,17 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       const product = await tx.product.findUniqueOrThrow({ where: { product_id: entry.product_id } });
       const tiers = stockTierQuantities(product);
       const quantity = Math.abs(entry.quantity);
+      if (isOld) {
+        const reconciliation = await reconcileActiveBatchesToStock(tx, product, tiers.oldStock);
+        if (reconciliation) {
+          await writeAuditLog(tx, {
+            user: session,
+            action: "FIFO_STOCK_RECONCILED",
+            module: "Stock Adjustment",
+            details: `${product.name} (${product.sku}): Current Stock ${reconciliation.activeStockQty}, FIFO layers ${reconciliation.previousBatchQty}; ${reconciliation.method} adjustment ${reconciliation.adjustment} before restoring stock.`,
+          });
+        }
+      }
       const nextNew = tiers.newStock + (isNew ? quantity : 0);
       const nextOld = tiers.oldStock + (isOld ? quantity : 0);
       const update = await tx.product.updateMany({

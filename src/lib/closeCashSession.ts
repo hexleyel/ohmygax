@@ -3,13 +3,13 @@ import db from "@/lib/db";
 import { AuthError, requireAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
 import { serialize } from "@/lib/serialize";
-import { isCashierLockedForToday } from "@/lib/cashierShift";
+import { isUserLockedForToday } from "@/lib/cashierShift";
 
 export async function closeCashSession(req: NextRequest) {
   try {
     const session = requireAuth(req);
-    if (session.role === "cashier" && await isCashierLockedForToday(session.user_id)) {
-      return NextResponse.json({ error: "Your X-Report has ended this shift for today. Cash sessions reset tomorrow." }, { status: 403 });
+    if (await isUserLockedForToday(session.user_id)) {
+      return NextResponse.json({ error: "You have already generated your X-Report for today. Cash sessions are locked until tomorrow." }, { status: 403 });
     }
 
     const body = await req.json();

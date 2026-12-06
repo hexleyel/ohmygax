@@ -5,7 +5,7 @@ import { writeAuditLog } from "@/lib/audit";
 import { InsufficientStockError } from "@/lib/errors";
 import { serialize } from "@/lib/serialize";
 import { stockTierQuantities, type StockTier } from "@/lib/stockTiers";
-import { consumeActiveBatchesFIFO, consumeReserveBatchesFIFO, createActiveStockBatch, createReserveStockBatch, FifoStockError } from "@/lib/stockBatches";
+import { consumeActiveBatchesFIFO, consumeReserveBatchesFIFO, createActiveStockBatch, createReserveStockBatch, FifoStockError, reconcileMissingProductStockBatches } from "@/lib/stockBatches";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -46,6 +46,15 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       if (!product) throw new Error("Product not found");
 
       const tiers = stockTierQuantities(product);
+      const reconciliation = await reconcileMissingProductStockBatches(tx, product);
+      if (reconciliation.reserveMissing > 0 || reconciliation.activeMissing > 0) {
+        await writeAuditLog(tx, {
+          user: session,
+          action: "FIFO_STOCK_RECONCILED",
+          module: "Stock Adjustment",
+          details: `${product.name} (${product.sku}): created opening FIFO layers for ${reconciliation.reserveMissing} Reserve and ${reconciliation.activeMissing} Current Stock units at current product prices before adjustment.`,
+        });
+      }
       const selectedQty = stockType === "new" ? tiers.newStock : tiers.oldStock;
       if (mode === "DEDUCT" && selectedQty < quantity) {
         throw new InsufficientStockError(product.name);
@@ -101,7 +110,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       });
 
       return updatedProduct;
-    });
+    }, { isolationLevel: "Serializable" });
 
     // Audit history is supplementary. A missing/stale user relation in the
     // audit table must not roll back a successful inventory update and log.

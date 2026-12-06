@@ -1,57 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
 import { AuthError, requireAuth } from "@/lib/auth";
-import { buildInterimSalesSummary } from "@/lib/reports";
+import { buildClosedShiftsXSummary, buildInterimSalesSummary } from "@/lib/reports";
 import { serialize } from "@/lib/serialize";
 import db from "@/lib/db";
 import { writeAuditLog } from "@/lib/audit";
-import { getCashierDailyXReport, getLatestUserXReport, getSessionXReport, manilaDayBounds } from "@/lib/cashierShift";
+import { getUserDailyXReport, manilaDayBounds } from "@/lib/cashierShift";
 import { formatDateMDY } from "@/lib/format";
 
 export async function GET(req: NextRequest) {
   try {
     const user = requireAuth(req);
-    if (user.role === "admin") {
-      const activeSession = await db.cashSession.findFirst({
-        where: { user_id: user.user_id, status: "open" },
-        orderBy: { opened_at: "desc" },
-        include: { user: { select: { full_name: true } } },
-      });
-      const { start, end } = manilaDayBounds();
-      const closedSession = activeSession ? null : await db.cashSession.findFirst({
-        where: { user_id: user.user_id, status: "closed", opened_at: { gte: start, lt: end } },
-        orderBy: { opened_at: "desc" },
-        include: { user: { select: { full_name: true } } },
-      });
-      const session = activeSession ?? closedSession;
-      const [shiftSummary, storeSummary] = await Promise.all([
-        buildInterimSalesSummary(session?.session_id ?? 0),
-        buildInterimSalesSummary(),
-      ]);
-      const storedReport = !activeSession && closedSession ? await getSessionXReport(closedSession.session_id) : null;
-      if (storedReport?.x_report_snapshot) {
-        return NextResponse.json(serialize({
-          ...(storedReport.x_report_snapshot as Record<string, unknown>),
-          canGenerateZ: storeSummary.canGenerateZ,
-          openShift: storeSummary.openShift,
-        }));
-      }
+    const todayReport = await getUserDailyXReport(user.user_id);
+    if (todayReport?.session.x_report_snapshot) {
       return NextResponse.json(serialize({
-        ...shiftSummary,
-        canGenerateZ: storeSummary.canGenerateZ,
-        openShift: storeSummary.openShift,
-        cashierName: user.full_name,
-        sessionId: session?.session_id ?? null,
-        terminal: session ? `#01 · Session #${session.session_id}` : "#01 · No shift",
-        canGenerateX: Boolean(closedSession) && !storeSummary.openShift,
-        dailyLock: { locked: false, date: formatDateMDY(new Date()) },
-      }));
-    }
-
-    const lockedReport = await getCashierDailyXReport(user.user_id);
-    if (lockedReport?.session.x_report_snapshot) {
-      return NextResponse.json(serialize({
-        ...(lockedReport.session.x_report_snapshot as Record<string, unknown>),
-        dailyLock: { locked: true, date: formatDateMDY(lockedReport.session.x_report_generated_at) },
+        ...(todayReport.session.x_report_snapshot as Record<string, unknown>),
+        canGenerateX: false,
+        dailyLock: { locked: true, date: formatDateMDY(todayReport.session.x_report_generated_at) },
       }));
     }
 
@@ -61,63 +25,49 @@ export async function GET(req: NextRequest) {
       orderBy: { opened_at: "desc" },
       include: { user: { select: { full_name: true } } },
     });
-    const session = openSession ?? await db.cashSession.findFirst({
-      where: { user_id: user.user_id, status: "closed", opened_at: { gte: start, lt: end } },
-      orderBy: { opened_at: "desc" },
+    const closedSession = openSession ? null : await db.cashSession.findFirst({
+      where: { user_id: user.user_id, status: "closed", closed_at: { gte: start, lt: end } },
+      orderBy: { closed_at: "desc" },
       include: { user: { select: { full_name: true } } },
     });
-    if (!session) {
-      const previousReport = await getLatestUserXReport(user.user_id);
-      if (previousReport?.x_report_snapshot) {
-        return NextResponse.json(serialize({
-          ...(previousReport.x_report_snapshot as Record<string, unknown>),
-          canGenerateX: false,
-          dailyLock: { locked: false, date: formatDateMDY(new Date()) },
-        }));
-      }
-    }
-    const summary = await buildInterimSalesSummary(session?.session_id ?? 0);
+    const selectedSession = openSession ?? closedSession;
+    const summary = closedSession
+      ? await buildClosedShiftsXSummary(user.user_id, start, end)
+      : await buildInterimSalesSummary(openSession?.session_id ?? 0);
     return NextResponse.json(serialize({
       ...summary,
-      terminal: `#01 · Session #${session?.session_id ?? "—"}`,
-      sessionId: session?.session_id ?? null,
-      cashierName: session?.user.full_name ?? user.full_name,
-      canGenerateX: Boolean(session && !openSession && session.status === "closed"),
+      terminal: closedSession ? summary.terminal : `#01 · Session #${selectedSession?.session_id ?? "—"}`,
+      sessionId: selectedSession?.session_id ?? null,
+      cashierName: selectedSession?.user.full_name ?? user.full_name,
+      shiftStatus: selectedSession?.status ?? null,
+      canGenerateX: Boolean(closedSession),
       dailyLock: { locked: false, date: formatDateMDY(new Date()) },
     }));
   } catch (error) {
-    if (error instanceof AuthError) {
-      return NextResponse.json({ error: error.message }, { status: error.status });
-    }
+    if (error instanceof AuthError) return NextResponse.json({ error: error.message }, { status: error.status });
     console.error("X report error:", error);
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Could not load X report." },
-      { status: 500 },
-    );
+    return NextResponse.json({ error: error instanceof Error ? error.message : "Could not load X report." }, { status: 500 });
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
     const user = requireAuth(req);
+    const { start, end, date } = manilaDayBounds();
+    if (await getUserDailyXReport(user.user_id)) {
+      return NextResponse.json({ error: "You have already generated your X-Report for today." }, { status: 409 });
+    }
+
     const openSession = await db.cashSession.findFirst({
-      where: { ...(user.role === "admin" ? {} : { user_id: user.user_id }), status: "open" },
+      where: { user_id: user.user_id, status: "open" },
       orderBy: { opened_at: "desc" },
     });
     if (openSession) {
-      return NextResponse.json(
-        { error: "Close the active shift in Cash Management before generating the X-Report." },
-        { status: 409 },
-      );
+      return NextResponse.json({ error: "Close the active shift in Cash Management before generating the X-Report." }, { status: 409 });
     }
-    if (user.role === "cashier") {
-      const existing = await getCashierDailyXReport(user.user_id);
-      if (existing?.session.x_report_snapshot) return NextResponse.json(serialize(existing.session.x_report_snapshot));
-    }
-    const { start, end } = manilaDayBounds();
     const session = await db.cashSession.findFirst({
-      where: { user_id: user.user_id, status: "closed", opened_at: { gte: start, lt: end } },
-      orderBy: { opened_at: "desc" },
+      where: { user_id: user.user_id, status: "closed", closed_at: { gte: start, lt: end } },
+      orderBy: { closed_at: "desc" },
       include: { user: { select: { full_name: true } } },
     });
     if (!session) {
@@ -126,27 +76,30 @@ export async function POST(req: NextRequest) {
 
     const now = new Date();
     const dateLabel = formatDateMDY(now);
-    const existingSessionReport = await getSessionXReport(session.session_id);
-    if (existingSessionReport?.x_report_snapshot) {
-      return NextResponse.json(serialize(existingSessionReport.x_report_snapshot));
-    }
-    const summary = await buildInterimSalesSummary(session.session_id);
+    const summary = await buildClosedShiftsXSummary(user.user_id, start, end);
     const snapshot = {
       ...summary,
-      terminal: `#01 · Session #${session.session_id}`,
+      terminal: summary.terminal,
       sessionId: session.session_id,
       cashierName: session.user.full_name,
       generatedAt: now.toISOString(),
       dateLabel,
       canGenerateX: false,
-      dailyLock: { locked: user.role === "cashier", date: dateLabel },
+      dailyLock: { locked: true, date: dateLabel },
     };
 
     const saved = await db.$transaction(async (tx) => {
-      const snapshotJson = JSON.stringify(snapshot);
+      // Lock the account row so concurrent requests cannot generate two reports
+      // for separate shifts belonging to the same account and business day.
+      await tx.$queryRaw`SELECT user_id FROM users WHERE user_id = ${user.user_id} FOR UPDATE`;
+      const alreadyGenerated = await tx.cashSession.findFirst({
+        where: { user_id: user.user_id, x_report_generated_at: { gte: start, lt: end } },
+        select: { session_id: true },
+      });
+      if (alreadyGenerated) throw new Error("You have already generated your X-Report for today.");
       const updated = await tx.$executeRaw`
         UPDATE cash_sessions
-        SET x_report_generated_at = ${now}, x_report_snapshot = ${snapshotJson}
+        SET x_report_generated_at = ${now}, x_report_snapshot = ${JSON.stringify(snapshot)}
         WHERE session_id = ${session.session_id} AND user_id = ${user.user_id}
           AND status = 'closed' AND x_report_generated_at IS NULL
       `;
@@ -155,7 +108,7 @@ export async function POST(req: NextRequest) {
         user,
         action: "X_REPORT",
         module: "X & Z Reports",
-        details: `Generated X-Report for closed shift #${session.session_id} on ${dateLabel}.`,
+        details: `Generated X-Report for closed shift #${session.session_id} on ${date}.`,
       });
       return snapshot;
     });
@@ -163,6 +116,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(serialize(saved), { status: 201 });
   } catch (error) {
     if (error instanceof AuthError) return NextResponse.json({ error: error.message }, { status: error.status });
+    if (error instanceof Error && error.message === "You have already generated your X-Report for today.") {
+      return NextResponse.json({ error: error.message }, { status: 409 });
+    }
     console.error("Generate X-Report failed:", error);
     return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
   }

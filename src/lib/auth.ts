@@ -13,6 +13,13 @@ export type SessionUser = {
 };
 
 export type PosOverrideType = "quantity" | "unit_price";
+export type PosDiscountOverrideAuthorization = {
+  user_id: number;
+  admin_id: number;
+  discount_id: number;
+  amount: number;
+  nonce: string;
+};
 export type PosOverrideAuthorization = {
   user_id: number;
   admin_id: number;
@@ -65,6 +72,21 @@ export function verifyPosOverrideToken(token: string): PosOverrideAuthorization 
     ) return null;
     if (decoded.override_type === "quantity" && (!Number.isInteger(decoded.quantity) || Number(decoded.quantity) < 1)) return null;
     if (decoded.override_type === "unit_price" && (!Number.isFinite(decoded.unit_price) || Number(decoded.unit_price) <= 0)) return null;
+    const { purpose: _purpose, ...authorization } = decoded;
+    return authorization;
+  } catch {
+    return null;
+  }
+}
+
+export function signPosDiscountOverrideToken(payload: PosDiscountOverrideAuthorization) {
+  return jwt.sign({ ...payload, purpose: "pos-discount-override" }, JWT_SECRET, { expiresIn: "10m" });
+}
+
+export function verifyPosDiscountOverrideToken(token: string): PosDiscountOverrideAuthorization | null {
+  try {
+    const decoded = jwt.verify(token, JWT_SECRET) as PosDiscountOverrideAuthorization & { purpose?: string };
+    if (decoded.purpose !== "pos-discount-override" || !Number.isInteger(decoded.user_id) || !Number.isInteger(decoded.admin_id) || !Number.isInteger(decoded.discount_id) || !Number.isFinite(decoded.amount) || decoded.amount < 0 || !decoded.nonce) return null;
     const { purpose: _purpose, ...authorization } = decoded;
     return authorization;
   } catch {

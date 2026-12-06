@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import db from "@/lib/db";
 import { AuthError, requireAuth } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
-import { BIN_LOCATION_HINT, isBinLocation, normalizeBinLocation } from "@/lib/binLocations";
+import { normalizeBinLocation } from "@/lib/binLocations";
 import { serialize } from "@/lib/serialize";
 
 export async function GET(req: NextRequest) {
@@ -23,11 +23,11 @@ export async function POST(req: NextRequest) {
     const session = requireAuth(req, "admin");
     const body = await req.json();
     const code = normalizeBinLocation(body.code);
-    const name = String(body.name ?? body.code ?? "").trim();
     const zone = typeof body.zone === "string" ? body.zone.trim() || null : null;
     const capacity = body.capacity === "" || body.capacity == null ? null : Number(body.capacity);
     const locationType = String(body.location_type ?? "RACK").trim().toUpperCase();
-    if (!code || code.length > 80 || !isBinLocation(code)) return NextResponse.json({ error: BIN_LOCATION_HINT }, { status: 400 });
+    if (!code || code.length > 80) return NextResponse.json({ error: "Enter a rack code." }, { status: 400 });
+    const name = code;
     if ((capacity !== null && !Number.isInteger(capacity)) || (capacity !== null && capacity < 1)) return NextResponse.json({ error: "Capacity must be a positive whole number." }, { status: 400 });
     if (locationType !== "RACK" && locationType !== "SHELF") return NextResponse.json({ error: "Location type must be RACK or SHELF." }, { status: 400 });
     const duplicate = await db.warehouseLocation.findUnique({ where: { code } });
