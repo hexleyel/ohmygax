@@ -21,7 +21,6 @@ import {
 } from "@/utils/api-services/purchaseOrderService";
 import { listWarehouseLocations } from "@/utils/api-services/warehouseLocationService";
 import { realBinLocation } from "@/lib/binLocations";
-import AdminOnly from "@/components/AdminOnly";
 
 type POLine = {
   id: number;
@@ -34,7 +33,7 @@ type POLine = {
   receive_status: string;
   receive_note: string | null;
   received_at: string | null;
-  product: { name: string; sku: string; location?: string | null };
+  product: { product_id: number; name: string; sku: string; location?: string | null };
   warehouseLocation?: { code: string } | null;
 };
 
@@ -54,6 +53,8 @@ type ReceiptDraft = {
   unitCost: string;
   location: string;
 };
+type ReceiptOverride = { line: POLine; type: "quantity" | "unit_price"; value: string; expected: number };
+type ReceiptOverrideTokens = Record<number, { quantity?: string; unitCost?: string }>;
 
 const PAGE_SIZE = 5;
 /** Display labels for the shared status list, so the two can't drift apart. */
@@ -94,6 +95,11 @@ function ReceiveOrdersPageView() {
   const [saving, setSaving] = useState(false);
   const [confirmReceiptOpen, setConfirmReceiptOpen] = useState(false);
   const [dialogError, setDialogError] = useState("");
+  const [overrideQueue, setOverrideQueue] = useState<ReceiptOverride[]>([]);
+  const [overrideIndex, setOverrideIndex] = useState(0);
+  const [adminPin, setAdminPin] = useState("");
+  const [overrideTokens, setOverrideTokens] = useState<ReceiptOverrideTokens>({});
+  const [overrideAuthorizing, setOverrideAuthorizing] = useState(false);
 
 
   async function load() {
@@ -171,18 +177,37 @@ function ReceiveOrdersPageView() {
   }
 
   function updateReceiptQuantity(lineId: number, actualQty: string) {
+    const line = selectedPO?.lines.find((item) => item.id === lineId);
+    const expectedQty = line ? Math.max(0, line.quantity - line.received_qty) : 0;
+    if (line && !isAdmin && Number.isInteger(Number(actualQty)) && Number(actualQty) > expectedQty) {
+      setOverrideQueue([{ line, type: "quantity", value: actualQty, expected: expectedQty }]);
+      setOverrideIndex(0);
+      setAdminPin("");
+      setDialogError("");
+      return;
+    }
     setReceiptDrafts((current) => {
       const draft = current[lineId];
       return { ...current, [lineId]: { ...draft, actualQty } };
     });
+    setOverrideTokens((current) => ({ ...current, [lineId]: { ...current[lineId], quantity: undefined } }));
     setReceiptErrors((current) => ({ ...current, [lineId]: "" }));
   }
 
   function updateReceiptUnitCost(lineId: number, unitCost: string) {
+    const line = selectedPO?.lines.find((item) => item.id === lineId);
+    if (line && !isAdmin && Number.isFinite(Number(unitCost)) && Number(unitCost) > Number(line.unit_cost) + 0.000001) {
+      setOverrideQueue([{ line, type: "unit_price", value: unitCost, expected: Number(line.unit_cost) }]);
+      setOverrideIndex(0);
+      setAdminPin("");
+      setDialogError("");
+      return;
+    }
     setReceiptDrafts((current) => {
       const draft = current[lineId];
       return { ...current, [lineId]: { ...draft, unitCost } };
     });
+    setOverrideTokens((current) => ({ ...current, [lineId]: { ...current[lineId], unitCost: undefined } }));
     setReceiptErrors((current) => ({ ...current, [lineId]: "" }));
   }
 
@@ -191,6 +216,10 @@ function ReceiveOrdersPageView() {
     setReceiptDrafts({});
     setReceiptErrors({});
     setDialogError("");
+    setOverrideQueue([]);
+    setOverrideIndex(0);
+    setAdminPin("");
+    setOverrideTokens({});
   }
 
   function reportDiscrepancy(order: PO) {
@@ -278,7 +307,7 @@ function ReceiveOrdersPageView() {
     setConfirmReceiptOpen(true);
   }
 
-  async function saveReceive() {
+  async function saveReceive(tokens: ReceiptOverrideTokens = overrideTokens) {
     if (!selectedPO) return;
     setDialogError("");
     const errors = getReceiptErrors();
@@ -296,6 +325,8 @@ function ReceiveOrdersPageView() {
         status: deriveReceiptStatus(Math.max(0, line.quantity - line.received_qty), Number(receiptDrafts[line.id].actualQty)),
         received_qty: Number(receiptDrafts[line.id].actualQty),
         unit_cost: Number(receiptDrafts[line.id].unitCost),
+        ...(tokens[line.id]?.quantity ? { quantity_override_token: tokens[line.id].quantity } : {}),
+        ...(tokens[line.id]?.unitCost ? { unit_cost_override_token: tokens[line.id].unitCost } : {}),
         location: receiptDrafts[line.id].location.trim().toUpperCase(),
         note: line.receive_note?.trim() || (deriveReceiptStatus(Math.max(0, line.quantity - line.received_qty), Number(receiptDrafts[line.id].actualQty)) === "back-order"
           ? `Short received: ${Number(receiptDrafts[line.id].actualQty)} of ${Math.max(0, line.quantity - line.received_qty)} units received.`
@@ -317,6 +348,87 @@ function ReceiveOrdersPageView() {
       setDialogError(err instanceof Error ? err.message : "Failed to save");
     } finally {
       setSaving(false);
+    }
+  }
+
+  function beginSaveReceipt() {
+    if (!selectedPO) return;
+    const overrides: ReceiptOverride[] = [];
+    if (!isAdmin) {
+      for (const line of selectedPO.lines) {
+        const draft = receiptDrafts[line.id];
+        const actualQty = Number(draft?.actualQty);
+        const unitCost = Number(draft?.unitCost);
+        const expectedQty = Math.max(0, line.quantity - line.received_qty);
+        if (Number.isInteger(actualQty) && actualQty > expectedQty && !overrideTokens[line.id]?.quantity) overrides.push({ line, type: "quantity", value: String(actualQty), expected: expectedQty });
+        if (Number.isFinite(unitCost) && unitCost > Number(line.unit_cost) + 0.000001 && !overrideTokens[line.id]?.unitCost) overrides.push({ line, type: "unit_price", value: String(unitCost), expected: Number(line.unit_cost) });
+      }
+    }
+    if (!overrides.length) {
+      void saveReceive(overrideTokens);
+      return;
+    }
+    setOverrideQueue(overrides);
+    setOverrideIndex(0);
+    setAdminPin("");
+    setConfirmReceiptOpen(false);
+  }
+
+  async function authorizeReceiptOverride() {
+    const override = overrideQueue[overrideIndex];
+    if (!override) return;
+    const overrideValue = Number(override.value);
+    if (override.type === "quantity" && (!Number.isInteger(overrideValue) || overrideValue < 1)) {
+      setDialogError("Enter a positive whole-number quantity.");
+      return;
+    }
+    if (override.type === "unit_price" && (!Number.isFinite(overrideValue) || overrideValue < 0)) {
+      setDialogError("Enter a valid unit cost of zero or more.");
+      return;
+    }
+    if (!/^\d{6}$/.test(adminPin)) {
+      setDialogError("Enter the 6-digit Administrator PIN.");
+      return;
+    }
+    setOverrideAuthorizing(true);
+    setDialogError("");
+    try {
+      const response = await fetch("/api/auth/verify-admin-pin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          pin: adminPin,
+          product_id: override.line.product.product_id,
+          override_type: override.type === "unit_price" ? "unit_price" : "quantity",
+          ...(override.type === "quantity" ? { quantity: overrideValue } : { unit_price: overrideValue }),
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok || typeof result.authorization !== "string") throw new Error(result.error || "Unable to authorize this receipt override.");
+      const nextTokens = { ...overrideTokens, [override.line.id]: {
+        ...overrideTokens[override.line.id],
+        ...(override.type === "quantity" ? { quantity: result.authorization } : { unitCost: result.authorization }),
+      } };
+      setReceiptDrafts((current) => ({
+        ...current,
+        [override.line.id]: {
+          ...current[override.line.id],
+          ...(override.type === "quantity" ? { actualQty: String(overrideValue) } : { unitCost: String(overrideValue) }),
+        },
+      }));
+      setOverrideTokens(nextTokens);
+      setAdminPin("");
+      setDialogError("");
+      if (overrideIndex + 1 < overrideQueue.length) setOverrideIndex((index) => index + 1);
+      else {
+        setOverrideQueue([]);
+        setOverrideIndex(0);
+        await saveReceive(nextTokens);
+      }
+    } catch (err) {
+      setDialogError(err instanceof Error ? err.message : "Unable to authorize this receipt override.");
+    } finally {
+      setOverrideAuthorizing(false);
     }
   }
 
@@ -412,7 +524,7 @@ function ReceiveOrdersPageView() {
                         >
                           View
                         </button>
-                        {isAdmin && receivableLines.length ? (
+                        {receivableLines.length ? (
                           <button
                             type="button"
                             onClick={() => openReceive(order)}
@@ -604,7 +716,7 @@ function ReceiveOrdersPageView() {
               <button
                 type="button"
                 disabled={saving}
-                onClick={saveReceive}
+                onClick={beginSaveReceipt}
                 className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
               >
                 {saving ? "Saving…" : "Confirm & Save"}
@@ -613,16 +725,42 @@ function ReceiveOrdersPageView() {
           </section>
         </div>
       ) : null}
+      {selectedPO && overrideQueue[overrideIndex] ? (
+        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/60 p-4">
+          <section role="dialog" aria-modal="true" aria-labelledby="receive-override-title" className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+            {(() => {
+              const override = overrideQueue[overrideIndex];
+              const quantityOverride = override.type === "quantity";
+              const overrideAmount = Number(override.value);
+              return <>
+                <p className="text-xs font-bold uppercase tracking-widest text-amber-700">ADMINISTRATOR AUTHORIZATION</p>
+                <h2 id="receive-override-title" className="mt-1 text-lg font-semibold text-slate-900">{quantityOverride ? "Override available stock" : "Change unit price"}</h2>
+                <p className="mt-2 text-sm text-slate-600">{override.line.product.name}</p>
+                <p className="mt-2 text-sm text-slate-600">{quantityOverride
+                  ? `Expected PO quantity: ${override.expected}. Enter the quantity to authorize increasing above the expected order quantity.`
+                  : `Expected PO unit cost: ${peso(override.expected)}. Enter the unit cost to authorize increasing above the expected cost.`}</p>
+                <label className="mt-4 block text-sm font-semibold text-slate-700">{quantityOverride ? "Actual quantity" : "Unit Cost (₱)"}
+                  {quantityOverride ? <input type="number" min={0} step={1} inputMode="numeric" autoFocus value={override.value} onChange={(event) => setOverrideQueue((current) => current.map((item, index) => index === overrideIndex ? { ...item, value: event.target.value } : item))} className="mt-1 h-12 w-full rounded-lg border border-slate-300 px-3 text-center text-lg tabular-nums" /> : <CurrencyInput aria-label="Override received unit cost" autoFocus value={override.value} onChange={(value) => setOverrideQueue((current) => current.map((item, index) => index === overrideIndex ? { ...item, value } : item))} className="mt-1 h-12 w-full rounded-lg border border-slate-300 px-3 text-right text-lg tabular-nums" />}
+                </label>
+                <label className="mt-4 block text-sm font-semibold text-slate-700">6-digit Administrator PIN
+                  <input type="password" inputMode="numeric" pattern="[0-9]*" maxLength={6} autoComplete="one-time-code" value={adminPin} onChange={(event) => { setAdminPin(event.target.value.replace(/\D/g, "").slice(0, 6)); setDialogError(""); }} onKeyDown={(event) => { if (event.key === "Enter" && adminPin.length === 6 && !overrideAuthorizing) void authorizeReceiptOverride(); }} className="mt-1 h-12 w-full rounded-lg border border-slate-300 px-3 text-center text-xl tracking-[0.5em]" />
+                </label>
+                {dialogError ? <p role="alert" className="mt-3 text-sm text-red-700">{dialogError}</p> : null}
+                <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row">
+                  <button type="button" disabled={overrideAuthorizing} onClick={() => { setOverrideQueue([]); setAdminPin(""); setDialogError(""); }} className="min-h-11 flex-1 rounded-lg border border-slate-300 px-4 font-semibold text-slate-700">Cancel</button>
+                  <button type="button" disabled={overrideAuthorizing || adminPin.length !== 6 || !Number.isFinite(overrideAmount)} onClick={authorizeReceiptOverride} className="min-h-11 flex-1 rounded-lg bg-blue-600 px-4 font-bold text-white disabled:opacity-50">{overrideAuthorizing ? "Verifying…" : "Authorize override"}</button>
+                </div>
+              </>;
+            })()}
+          </section>
+        </div>
+      ) : null}
     </div>
   );
 }
 
 export default function ReceiveOrdersPage() {
-  return (
-    <AdminOnly>
-      <ReceiveOrdersPageView />
-    </AdminOnly>
-  );
+  return <ReceiveOrdersPageView />;
 }
 
 function QtyField({

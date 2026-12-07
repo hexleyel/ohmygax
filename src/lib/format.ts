@@ -36,14 +36,21 @@ export function formatDateMDY(value: Date | string | number | null | undefined) 
   return new Intl.DateTimeFormat("en-US", { month: "2-digit", day: "2-digit", year: "numeric" }).format(date);
 }
 
-/** Formats a local date and time, keeping the date portion in MM/DD/YYYY form. */
-export function formatDateTimeMDY(value: Date | string | number | null | undefined) {
+/** Returns the date and minute-precision local time as separate display parts. */
+export function formatDateTimePartsMDY(value: Date | string | number | null | undefined) {
   if (value == null || value === "") return "—";
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "—";
+  if (Number.isNaN(date.getTime())) return { date: "—", time: "" };
   const datePart = formatDateMDY(date);
   const timePart = new Intl.DateTimeFormat("en-US", {
-    hour: "numeric", minute: "2-digit", second: "2-digit", hour12: true,
+    hour: "numeric", minute: "2-digit", hour12: true,
   }).format(date);
-  return `${datePart} ${timePart}`;
+  return { date: datePart, time: timePart };
+}
+
+/** Formats a local date and time at minute precision. */
+export function formatDateTimeMDY(value: Date | string | number | null | undefined) {
+  const parts = formatDateTimePartsMDY(value);
+  if (typeof parts === "string") return parts;
+  return `${parts.date} ${parts.time}`;
 }

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import db from "@/lib/db";
-import { AuthError, requireAuth } from "@/lib/auth";
+import { AuthError, requireAuth, verifyPosOverrideToken, type PosOverrideAuthorization } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
 import { cylinderCategoryCodes } from "@/lib/categories";
 import { isCylinderProduct } from "@/lib/productCategories";
@@ -38,7 +38,7 @@ class InactiveWarehouseLocationError extends Error {}
 export async function POST(req: NextRequest, { params }: RouteParams) {
   try {
     const { id } = await params;
-    const session = requireAuth(req, "admin");
+    const session = requireAuth(req);
     const po_id = Number(id);
     if (!Number.isInteger(po_id) || po_id < 1) return NextResponse.json({ error: "Invalid purchase order." }, { status: 400 });
     const body = await req.json().catch(() => null);
@@ -101,7 +101,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     }
 
     const lineIds = new Set<number>();
-    const receipts: { line: (typeof order.items)[number]; status: LineStatus; note: string; location?: string; missing_qty: number; damaged_qty: number; excess_qty: number; requestedQty: number; unitCost: number }[] = [];
+    const receipts: { line: (typeof order.items)[number]; status: LineStatus; note: string; location?: string; missing_qty: number; damaged_qty: number; excess_qty: number; requestedQty: number; actualQty: number; unitCost: number; quantityAuthorization: PosOverrideAuthorization | null; priceAuthorization: PosOverrideAuthorization | null }[] = [];
     for (const submitted of submittedLines) {
       if (!submitted || typeof submitted !== "object") return NextResponse.json({ error: "Each receipt line must be an object." }, { status: 400 });
       const item_id = Number(submitted.item_id);
@@ -135,10 +135,39 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       if (!Number.isFinite(unitCost) || unitCost < 0) {
         return NextResponse.json({ error: `Enter a valid unit cost for ${line.product.name}.` }, { status: 400 });
       }
+      const quantityOverride = actualQty > Math.max(0, line.quantity - line.received_qty);
+      const priceOverride = unitCost > Number(line.unit_cost) + 0.000001;
+      const readAuthorization = (token: unknown, overrideType: "quantity" | "unit_price", expected: number) => {
+        if (typeof token !== "string" || !token) return null;
+        const authorization = verifyPosOverrideToken(token);
+        const valueMatches = overrideType === "quantity"
+          ? authorization?.quantity === expected
+          : authorization?.unit_price !== undefined && Math.round(authorization.unit_price * 100) === Math.round(expected * 100);
+        if (!authorization || authorization.user_id !== session.user_id || authorization.product_id !== line.product_id || authorization.override_type !== overrideType || !valueMatches) return null;
+        return authorization;
+      };
+      const quantityAuthorization = readAuthorization(submitted.quantity_override_token, "quantity", actualQty);
+      const priceAuthorization = readAuthorization(submitted.unit_cost_override_token, "unit_price", unitCost);
+      if (session.role === "cashier" && quantityOverride && !quantityAuthorization) {
+        return NextResponse.json({ error: `A 6-digit Administrator PIN is required to receive more than the expected quantity for ${line.product.name}.` }, { status: 403 });
+      }
+      if (session.role === "cashier" && priceOverride && !priceAuthorization) {
+        return NextResponse.json({ error: `A 6-digit Administrator PIN is required to increase the unit cost for ${line.product.name}.` }, { status: 403 });
+      }
+      if (quantityAuthorization || priceAuthorization) {
+        const pinSetting = await db.settings.findUnique({ where: { key: "admin_void_pin_user_id" } });
+        const activeAdminId = Number(pinSetting?.value);
+        const activeAdmin = Number.isInteger(activeAdminId) && activeAdminId > 0
+          ? await db.user.findFirst({ where: { user_id: activeAdminId, role: "admin", status: "active" }, select: { user_id: true } })
+          : null;
+        if (!activeAdmin || [quantityAuthorization, priceAuthorization].some((authorization) => authorization && authorization.admin_id !== activeAdmin.user_id)) {
+          return NextResponse.json({ error: "The Administrator PIN authorization is invalid or expired." }, { status: 403 });
+        }
+      }
       const problem = validateReceipt({ orderedQty: line.quantity, receivedQty: requestedQty, missingQty: missing_qty, damagedQty: damaged_qty, excessQty: excess_qty, status, note });
       if (problem) return NextResponse.json({ error: `${line.product.name}: ${problem}` }, { status: 400 });
       if (status === "complete" && requestedQty < line.quantity) return NextResponse.json({ error: `${line.product.name}: choose Back Order while any ordered quantity remains outstanding.` }, { status: 400 });
-      receipts.push({ line, status, note, location, missing_qty, damaged_qty, excess_qty, requestedQty, unitCost });
+      receipts.push({ line, status, note, location, missing_qty, damaged_qty, excess_qty, requestedQty, actualQty, unitCost, quantityAuthorization, priceAuthorization });
     }
     if (batchMode) {
       const receivableIds = order.items
@@ -151,7 +180,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
 
     const updated = await db.$transaction(async (tx) => {
       for (const receipt of receipts) {
-      const { line, status, note, location, missing_qty, damaged_qty, excess_qty, requestedQty, unitCost } = receipt;
+      const { line, status, note, location, missing_qty, damaged_qty, excess_qty, requestedQty, actualQty, unitCost, quantityAuthorization, priceAuthorization } = receipt;
       const delta = stockDelta(
         { receivedQty: requestedQty, damagedQty: damaged_qty },
         { receivedQty: line.received_qty, damagedQty: line.damaged_qty },
@@ -172,6 +201,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
             product_id: line.product_id,
             changed_by_id: session.user_id,
             changed_by_role: session.role,
+            authorized_by_id: priceAuthorization?.admin_id ?? null,
             source: "Receive Orders",
             context: poReference,
             previous_base_price: previousUnitCost,
@@ -186,7 +216,23 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
           user: session,
           action: "PRICE_UPDATE",
           module: "Receive Orders",
-          details: `Updated received price for ${poReference} · ${line.product.name}: Unit Cost ₱${previousUnitCost.toFixed(2)} → ₱${unitCost.toFixed(2)}, Margin ${currentMargin.toFixed(2)}% → ${currentMargin.toFixed(2)}%, Selling Price ₱${previousSellingPrice.toFixed(2)} → ₱${receivedSellingPrice.toFixed(2)} by ${session.full_name} (${session.role === "admin" ? "Admin" : "Cashier"}).`,
+          details: `Updated received price for ${poReference} · ${line.product.name}: Unit Cost ₱${previousUnitCost.toFixed(2)} → ₱${unitCost.toFixed(2)}, Margin ${currentMargin.toFixed(2)}% → ${currentMargin.toFixed(2)}%, Selling Price ₱${previousSellingPrice.toFixed(2)} → ₱${receivedSellingPrice.toFixed(2)} by ${session.full_name} (${session.role === "admin" ? "Admin" : "Cashier"})${priceAuthorization ? `; authorized by Admin user ID ${priceAuthorization.admin_id}` : ""}.`,
+        });
+      }
+
+      const quantityOverride = actualQty > Math.max(0, line.quantity - line.received_qty);
+      const priceOverride = unitCost > previousUnitCost + 0.000001;
+      if (quantityOverride || priceOverride) {
+        const authorizerIds = [...new Set([quantityAuthorization?.admin_id, priceAuthorization?.admin_id].filter((value): value is number => Boolean(value)))];
+        const authorizers = authorizerIds.length
+          ? await tx.user.findMany({ where: { user_id: { in: authorizerIds } }, select: { user_id: true, full_name: true } })
+          : [];
+        const authorizerNames = authorizers.map((authorizer) => authorizer.full_name).join(", ");
+        await writeAuditLog(tx, {
+          user: session,
+          action: "PO_RECEIVE_OVERRIDE",
+          module: "Receive Orders",
+          details: `${poReference} · ${line.product.name}: ${quantityOverride ? `quantity expected ${Math.max(0, line.quantity - line.received_qty)}, actual ${actualQty}` : "quantity within expected amount"}; ${priceOverride ? `unit cost expected ₱${previousUnitCost.toFixed(2)}, actual ₱${unitCost.toFixed(2)}` : `unit cost ₱${unitCost.toFixed(2)} (no increase)`}. Received by ${session.full_name} (${session.role === "admin" ? "Admin" : "Cashier"})${authorizerNames ? `; PIN authorized by ${authorizerNames} (Admin)` : "; Admin override by acting administrator"}.`,
         });
       }
 

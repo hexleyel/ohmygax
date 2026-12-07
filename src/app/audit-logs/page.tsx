@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { listAuditActions, listAuditLogs } from "@/utils/api-services/auditLogService";
 import AdminOnly from "@/components/AdminOnly";
 import Pagination, { clampPage, pageSlice } from "@/components/Pagination";
-import { formatDateTimeMDY } from "@/lib/format";
+import { formatDateTimePartsMDY } from "@/lib/format";
 
 type LogEntry = {
   log_id: number;
@@ -137,7 +137,10 @@ function AuditLogsPageView() {
               visibleLogs.map((log) => (
                 <tr key={log.log_id} className="border-t border-[#e2e8f0]">
                   <td className="px-4 py-3 text-xs text-slate-500">
-                    {formatDateTimeMDY(log.created_at)}
+                    {(() => {
+                      const timestamp = formatDateTimePartsMDY(log.created_at);
+                      return typeof timestamp === "string" ? timestamp : <><span className="block whitespace-nowrap">{timestamp.date}</span><span className="block whitespace-nowrap">{timestamp.time}</span></>;
+                    })()}
                   </td>
                   <td className="px-4 py-3">{log.user.full_name}</td>
                   <td className="px-4 py-3">

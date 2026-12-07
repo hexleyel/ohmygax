@@ -94,7 +94,7 @@ export async function receivePurchaseOrderLine(
 
 export async function receivePurchaseOrderLines(
   poId: number,
-  items: { item_id: number; status: string; received_qty: number; unit_cost: number; location: string; note?: string }[],
+  items: { item_id: number; status: string; received_qty: number; unit_cost: number; location: string; note?: string; quantity_override_token?: string; unit_cost_override_token?: string }[],
 ) {
   const res = await fetch(`/api/purchase-orders/${poId}/receive`, {
     method: "POST",

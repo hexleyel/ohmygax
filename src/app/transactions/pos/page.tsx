@@ -995,7 +995,7 @@ export default function PosPage() {
             </div>
             {overrideRequest.type === "quantity" ? (
               <>
-                <p className="mt-4 text-sm text-slate-600">Available old stock: <strong>{overrideRequest.product.old_stock_qty}</strong>. Enter the quantity to authorize; stock may become negative.</p>
+                <p className="mt-4 text-sm text-slate-600">Available current stock: <strong>{overrideRequest.product.old_stock_qty}</strong>. Enter the quantity to authorize; stock may become negative.</p>
                 <label className="mt-4 block text-sm font-semibold text-slate-700">
                   Ordered quantity
                   <input type="number" min={1} step={1} inputMode="numeric" autoFocus value={overrideRequest.quantity} onChange={(event) => setOverrideRequest((current) => current ? { ...current, quantity: event.target.value } : current)} className="mt-1 h-12 w-full rounded-lg border border-slate-300 px-3 text-center text-lg tabular-nums" />

@@ -8,7 +8,7 @@ import { listProducts } from "@/utils/api-services/productService";
 import AdminOnly from "@/components/AdminOnly";
 import Pagination, { clampPage, pageSlice } from "@/components/Pagination";
 import DatePicker from "@/components/DatePicker";
-import { formatDateMDY, formatDateTimeMDY } from "@/lib/format";
+import { formatDateMDY, formatDateTimeMDY, formatDateTimePartsMDY } from "@/lib/format";
 
 const TABS = [
   "Sales",
@@ -455,7 +455,10 @@ function ReportsPageView() {
               {stockHistoryLoading ? <tr><td colSpan={7} className="px-4 py-6 text-center text-slate-500">Loading stock history...</td></tr> : null}
               {!stockHistoryLoading && pagedStockHistory.length === 0 ? <tr><td colSpan={7} className="px-4 py-6 text-center text-slate-500">No stock movements found for the selected filters.</td></tr> : null}
               {pagedStockHistory.map((movement: any) => <tr key={movement.log_id} className="border-t border-[#e2e8f0]">
-                <td className="px-4 py-3 whitespace-nowrap">{formatDateTimeMDY(movement.date)}</td>
+                <td className="px-4 py-3 whitespace-nowrap">{(() => {
+                  const timestamp = formatDateTimePartsMDY(movement.date);
+                  return typeof timestamp === "string" ? timestamp : <><span className="block">{timestamp.date}</span><span className="block">{timestamp.time}</span></>;
+                })()}</td>
                 <td className="px-4 py-3">{movement.sku} - {movement.product}</td>
                 <td className="px-4 py-3"><span>{movement.movement_action || String(movement.movement_type).replaceAll("_", " ")}</span>{movement.reason ? <span className="block text-xs text-slate-400">{movement.reason}</span> : null}</td>
                 <td className={`px-4 py-3 tabular-nums ${movement.quantity_change > 0 ? "text-emerald-700" : movement.quantity_change < 0 ? "text-red-600" : "text-slate-600"}`}>{movement.quantity_change > 0 ? "+" : ""}{movement.quantity_change}</td>
