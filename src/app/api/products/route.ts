@@ -61,18 +61,38 @@ export async function GET(req: NextRequest) {
     // Ordered by the order's own date rather than the row id, because the id
     // only reflects insertion order. A cancelled order was never bought at
     // that price, so it is excluded rather than quoted back as the latest.
-    const [poItems, reserveBatches, cylinderCodes] = await Promise.all([db.purchaseOrderItem.findMany({
+    const productIds = products.map((product) => product.product_id);
+    const [poItems, reserveBatches, activeBatches, priceHistories, receivedItems, cylinderCodes] = await Promise.all([db.purchaseOrderItem.findMany({
       where: { purchaseOrder: { status: { in: ["pending", "back-order", "received"] } } },
       orderBy: [{ purchaseOrder: { order_date: "desc" } }, { id: "desc" }],
       select: { product_id: true, unit_cost: true },
     }), db.productStockBatch.findMany({
-      where: { product_id: { in: products.map((product) => product.product_id) }, reserve_qty: { gt: 0 } },
+      where: { product_id: { in: productIds }, reserve_qty: { gt: 0 } },
       orderBy: [{ received_at: "asc" }, { batch_id: "asc" }],
       select: { product_id: true, batch_id: true, purchase_order_item_id: true, reserve_qty: true, base_price: true, selling_price: true, received_at: true },
+    }), db.productStockBatch.findMany({
+      where: { product_id: { in: productIds }, transferred_qty: { gt: 0 }, base_price: { gt: 0 } },
+      orderBy: [{ received_at: "asc" }, { batch_id: "asc" }],
+      select: { product_id: true, base_price: true },
+    }), db.priceHistory.findMany({
+      where: { product_id: { in: productIds }, new_base_price: { gt: 0 } },
+      orderBy: [{ changed_at: "desc" }, { history_id: "desc" }],
+      select: { product_id: true, new_base_price: true },
+    }), db.purchaseOrderItem.findMany({
+      where: {
+        product_id: { in: productIds },
+        received_qty: { gt: 0 },
+        purchaseOrder: { status: { in: ["pending", "back-order", "received"] } },
+      },
+      orderBy: [{ received_at: "desc" }, { id: "desc" }],
+      select: { product_id: true, unit_cost: true },
     }), cylinderCategoryCodes()]);
     const lastCost = new Map<number, unknown>();
     const oldestReserveBatch = new Map<number, (typeof reserveBatches)[number]>();
     const reserveBatchTotals = new Map<number, number>();
+    const currentLayerCost = new Map<number, number>();
+    const historyCost = new Map<number, number>();
+    const receivedCost = new Map<number, number>();
     for (const item of poItems) {
       if (!lastCost.has(item.product_id)) lastCost.set(item.product_id, item.unit_cost);
     }
@@ -81,23 +101,41 @@ export async function GET(req: NextRequest) {
       reserveBatchTotals.set(batch.product_id, (reserveBatchTotals.get(batch.product_id) ?? 0) + batch.reserve_qty);
       if (!oldestReserveBatch.has(batch.product_id)) oldestReserveBatch.set(batch.product_id, batch);
     }
+    for (const batch of activeBatches) {
+      if (!currentLayerCost.has(batch.product_id)) currentLayerCost.set(batch.product_id, Number(batch.base_price));
+    }
+    for (const history of priceHistories) {
+      if (!historyCost.has(history.product_id)) historyCost.set(history.product_id, Number(history.new_base_price));
+    }
+    for (const item of receivedItems) {
+      if (!receivedCost.has(item.product_id)) receivedCost.set(item.product_id, Number(item.unit_cost));
+    }
 
     return NextResponse.json(
       serialize(
         products.map((p) => {
           const tiers = stockTierQuantities(p);
+          const storedBasePrice = Number(p.base_price);
+          const resolvedBasePrice = storedBasePrice > 0
+            ? p.base_price
+            : currentLayerCost.get(p.product_id)
+              ?? historyCost.get(p.product_id)
+              ?? receivedCost.get(p.product_id)
+              ?? oldestReserveBatch.get(p.product_id)?.base_price
+              ?? p.base_price;
           const missingReserve = Math.max(0, tiers.newStock - (reserveBatchTotals.get(p.product_id) ?? 0));
           const nextReserveBatch = missingReserve > 0 ? {
             product_id: p.product_id,
             batch_id: 0,
             purchase_order_item_id: null,
             reserve_qty: missingReserve,
-            base_price: p.base_price,
+            base_price: resolvedBasePrice,
             selling_price: p.selling_price,
             received_at: p.created_at,
           } : oldestReserveBatch.get(p.product_id) ?? null;
           return {
             ...p,
+            base_price: resolvedBasePrice,
             new_stock_qty: tiers.newStock,
             old_stock_qty: tiers.oldStock,
             last_unit_cost: lastCost.get(p.product_id) ?? null,

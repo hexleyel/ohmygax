@@ -7,7 +7,11 @@ import { BIN_LOCATION_HINT, isBinLocation, normalizeBinLocation } from "@/lib/bi
 import { serialize } from "@/lib/serialize";
 import { calculateMarginPct, calculateSellingPrice } from "@/lib/calc";
 import { applyCategoryProductPrefix } from "@/lib/reference";
+<<<<<<< HEAD
 import { setPriceForUnpricedLegacyReserve, syncPendingBatchPrice } from "@/lib/stockBatches";
+=======
+import { setPriceForUnpricedLegacyReserve } from "@/lib/stockBatches";
+>>>>>>> 0f1251a (Tumagos ang mga trentahin)
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -79,6 +83,15 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
     if (changingPricing && selling_price <= 0) {
       return NextResponse.json({ error: "Enter a selling price above ₱0.00 before saving product pricing." }, { status: 400 });
     }
+<<<<<<< HEAD
+=======
+    const priceActuallyChanges =
+      Number(existing.base_price) !== base_price ||
+      Number(existing.margin_pct) !== margin_pct ||
+      Number(existing.selling_price) !== selling_price;
+    let currentFifoLayerCount = 0;
+    let newlyPricedReserveLayerCount = 0;
+>>>>>>> 0f1251a (Tumagos ang mga trentahin)
     const updated = await db.$transaction(async (tx) => {
       if (status === "active" && location) {
         if (body.location !== undefined && location !== existing.location) {
@@ -115,6 +128,34 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
         },
       });
       if (changingPricing) {
+        // Current Stock remains FIFO tracked by its existing batches, but an
+        // administrator price edit applies the new selling price to all stock
+        // already released for sale. Reserve batches retain their receipt
+        // prices for later transfers.
+        if (priceActuallyChanges) {
+          const updatedLayers = await tx.productStockBatch.updateMany({
+            where: { product_id, transferred_qty: { gt: 0 } },
+            data: { base_price: Number(next.base_price), selling_price: Number(next.selling_price) },
+          });
+          currentFifoLayerCount = updatedLayers.count;
+        }
+        // A newly received product is intentionally marked Pending until its
+        // first margin is set. Once that pricing is saved, apply the margin
+        // and active VAT rate to the received reserve layers while retaining
+        // each layer's actual received unit cost.
+        if (Number(existing.selling_price) <= 0 && Number(next.selling_price) > 0) {
+          const reserveLayers = await tx.productStockBatch.findMany({
+            where: { product_id, reserve_qty: { gt: 0 } },
+            select: { batch_id: true, base_price: true },
+          });
+          for (const layer of reserveLayers) {
+            await tx.productStockBatch.update({
+              where: { batch_id: layer.batch_id },
+              data: { selling_price: calculateSellingPrice(Number(layer.base_price), margin_pct, vatRate) },
+            });
+          }
+          newlyPricedReserveLayerCount = reserveLayers.length;
+        }
         await setPriceForUnpricedLegacyReserve(
           tx,
           product_id,
@@ -146,6 +187,10 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
             changed_by_id: session.user_id,
             changed_by_role: session.role,
             source: "Price Management",
+            context: [
+              currentFifoLayerCount > 0 ? `Current FIFO stock layers updated: ${currentFifoLayerCount}` : "",
+              newlyPricedReserveLayerCount > 0 ? `Received reserve layers priced: ${newlyPricedReserveLayerCount}` : "",
+            ].filter(Boolean).join("; ") || "Administrator product price update",
             previous_base_price: existing.base_price,
             new_base_price: next.base_price,
             previous_margin_pct: existing.margin_pct,
@@ -173,7 +218,7 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
     if (baseChanged || marginChanged || sellingChanged) {
       action = "PRICE_UPDATE";
       module = "Price Management";
-      details = `Updated ${updated.name} price: Cost ₱${Number(existing.base_price).toFixed(2)} → ₱${Number(updated.base_price).toFixed(2)}, Margin ${Number(existing.margin_pct).toFixed(2)}% → ${Number(updated.margin_pct).toFixed(2)}%, Selling Price ₱${Number(existing.selling_price).toFixed(2)} → ₱${Number(updated.selling_price).toFixed(2)} by ${session.full_name}`;
+      details = `Updated ${updated.name} price: Cost ₱${Number(existing.base_price).toFixed(2)} → ₱${Number(updated.base_price).toFixed(2)}, Margin ${Number(existing.margin_pct).toFixed(2)}% → ${Number(updated.margin_pct).toFixed(2)}%, Selling Price ₱${Number(existing.selling_price).toFixed(2)} → ₱${Number(updated.selling_price).toFixed(2)}. ${currentFifoLayerCount > 0 ? `Updated ${currentFifoLayerCount} current FIFO layer${currentFifoLayerCount === 1 ? "" : "s"}. ` : ""}${newlyPricedReserveLayerCount > 0 ? `Applied margin and VAT to ${newlyPricedReserveLayerCount} received reserve layer${newlyPricedReserveLayerCount === 1 ? "" : "s"}. ` : ""}By ${session.full_name} (Administrator).`;
     } else if (restored) {
       action = "PRODUCT_RESTORE";
       details = `Restored product ${updated.sku} - ${updated.name}`;

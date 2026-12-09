@@ -190,12 +190,20 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       });
       const previousUnitCost = Number(line.unit_cost);
       const currentMargin = Number(currentStock.margin_pct);
-      const previousSellingPrice = calculateSellingPrice(previousUnitCost, currentMargin);
-      const receivedSellingPrice = calculateSellingPrice(unitCost, currentMargin);
+      const productBasePrice = Number(currentStock.base_price);
+      const initializeProductCost = actualQty > 0 && productBasePrice <= 0 && unitCost > 0;
+      const productPricingPending = Number(currentStock.selling_price) <= 0;
+      const previousHistoryCost = initializeProductCost ? productBasePrice : previousUnitCost;
+      const previousSellingPrice = initializeProductCost
+        ? Number(currentStock.selling_price)
+        : calculateSellingPrice(previousUnitCost, currentMargin);
+      const receivedSellingPrice = initializeProductCost
+        ? Number(currentStock.selling_price)
+        : calculateSellingPrice(unitCost, currentMargin);
       const unitCostChanged = Math.round(previousUnitCost * 100) !== Math.round(unitCost * 100);
       const poReference = order.reference_no ?? `PO #${po_id}`;
 
-      if (unitCostChanged) {
+      if (unitCostChanged || initializeProductCost) {
         await tx.priceHistory.create({
           data: {
             product_id: line.product_id,
@@ -204,7 +212,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
             authorized_by_id: priceAuthorization?.admin_id ?? null,
             source: "Receive Orders",
             context: poReference,
-            previous_base_price: previousUnitCost,
+            previous_base_price: previousHistoryCost,
             new_base_price: unitCost,
             previous_margin_pct: currentMargin,
             new_margin_pct: currentMargin,
@@ -216,7 +224,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
           user: session,
           action: "PRICE_UPDATE",
           module: "Receive Orders",
-          details: `Updated received price for ${poReference} · ${line.product.name}: Unit Cost ₱${previousUnitCost.toFixed(2)} → ₱${unitCost.toFixed(2)}, Margin ${currentMargin.toFixed(2)}% → ${currentMargin.toFixed(2)}%, Selling Price ₱${previousSellingPrice.toFixed(2)} → ₱${receivedSellingPrice.toFixed(2)} by ${session.full_name} (${session.role === "admin" ? "Admin" : "Cashier"})${priceAuthorization ? `; authorized by Admin user ID ${priceAuthorization.admin_id}` : ""}.`,
+          details: `Updated received price for ${poReference} · ${line.product.name}: Unit Cost ₱${previousHistoryCost.toFixed(2)} → ₱${unitCost.toFixed(2)}, Margin ${currentMargin.toFixed(2)}% → ${currentMargin.toFixed(2)}%, Selling Price ₱${previousSellingPrice.toFixed(2)} → ₱${receivedSellingPrice.toFixed(2)}${initializeProductCost ? " (catalog cost initialized from receipt; pricing remains pending)" : ""} by ${session.full_name} (${session.role === "admin" ? "Admin" : "Cashier"})${priceAuthorization ? `; authorized by Admin user ID ${priceAuthorization.admin_id}` : ""}.`,
         });
       }
 
@@ -326,7 +334,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
             purchaseOrderItemId: line.id,
             quantity: delta,
             basePrice: unitCost,
-            sellingPrice: calculateSellingPrice(unitCost, Number(currentStock.margin_pct)),
+            sellingPrice: productPricingPending ? 0 : calculateSellingPrice(unitCost, Number(currentStock.margin_pct)),
             receivedAt: new Date(),
           });
         }
@@ -345,6 +353,13 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
             ref_type: "purchase_order",
             ref_id: po_id,
           },
+        });
+      }
+
+      if (initializeProductCost) {
+        await tx.product.update({
+          where: { product_id: line.product_id },
+          data: { base_price: unitCost },
         });
       }
 
